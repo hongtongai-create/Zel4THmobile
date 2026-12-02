@@ -720,6 +720,13 @@ npm run smoke:phone             # 14 ข้อ กับ adb ปลอม (ไ�
 | `phone_open` | เปิด URL (allowlist) หรือแอป |
 | `phone_wait` | รอข้อความโผล่ — ตัวยืนยันผลจริง |
 | `phone_screen` | เก็บ PNG ลง `data/screens/` เป็นหลักฐานให้คนดู |
+| `phone_ls` | ดูไฟล์ในเครื่อง (รูป/วิดีโอก่อน, `all:true` = ทุกไฟล์) |
+| `phone_pull` | ดึงไฟล์จากเครื่อง → `data/images` (ตรวจขนาดไบต์ให้) |
+| `phone_push` | วางรูปจาก gateway → `/sdcard/Pictures` + rescan media |
+
+**tool เป็น primitive ล้วน — วิธีทำงานอยู่ใน skill** `extensions/skills/media-handoff`
+(ย้ายรูปจาก storage → แนบในแชท → เก็บผลกลับ) ซึ่ง agent อ่านเป็นแนวทางและเลือกทางเองตามจอจริง
+ไม่ใช่ลำดับที่ฝังในโค้ด; เปิด/ปิดราย agent ได้ในบอร์ดเหมือน skill อื่น
 
 ข้อจำกัด: `uiautomator` ต้องรันผ่าน adb (ไม่ใช่ Termux uid), หน้าจอล็อกอ่านได้แค่ systemui,
 พิมพ์ไทยต้องติดตั้ง ADBKeyboard, และโมเดลยัง **ดูภาพไม่ได้** จึงตรวจผลด้วยข้อความเท่านั้น

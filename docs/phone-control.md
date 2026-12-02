@@ -44,6 +44,21 @@ PHONE_ADB=/opt/homebrew/share/android-commandlinetools/platform-tools/adb
 PHONE_ALLOW_HOSTS=facebook.com,chatgpt.com
 ```
 
+## หลักการ: tool = primitive, workflow = skill
+
+ตัว plugin ไม่รู้จักแอปไหนเลย และไม่มีลำดับขั้นฝังอยู่ในโค้ด — มีแค่วงจรพื้นฐาน
+`อ่านจอ → เลือกหนึ่งการกระทำ → ตรวจผล` ส่วน “ทำอย่างไรให้งานสำเร็จ” อยู่ใน skill
+`extensions/skills/media-handoff` ซึ่งเป็นข้อความให้ agent อ่านและ **เลือกทางเองตามจอจริง**
+(เปลี่ยนแอป/ที่เก็บรูป/เมนูได้โดยไม่ต้องแก้โค้ด)
+
+```
+plugin (phone_*)  → ความสามารถดิบ: อ่าน/แตะ/พิมพ์/เปิด/รอ/ย้ายไฟล์
+skill (media-handoff) → วิธีทำงาน: เลือกแหล่งรูป, แนบ, เก็บผล, เมื่อไรต้องหยุด
+```
+
+เปิด/ปิด skill ต่อ agent ได้ในบอร์ด (เหมือน skill อื่น) — agent ที่ไม่ได้เปิดจะยังใช้ tool ได้
+แต่ต้องคิดเส้นทางเอง
+
 ## tool ที่ agent เห็น
 
 | tool | ใช้ทำอะไร | ตัวอย่าง |
@@ -55,6 +70,9 @@ PHONE_ALLOW_HOSTS=facebook.com,chatgpt.com
 | `phone_open` | เปิด URL (allowlist) หรือเปิดแอป | `{"url":"https://m.facebook.com/"}` |
 | `phone_wait` | รอข้อความโผล่ — **ตัวยืนยันผลจริง** | `{"text":"สร้างโพสต์","timeout_ms":20000}` |
 | `phone_screen` | เก็บ PNG ลง `data/screens/` เป็นหลักฐานให้คนดู | — |
+| `phone_ls` | ดูไฟล์ในเครื่อง (ค่าเริ่มต้นเอาแต่รูป/วิดีโอ) | `{"dir":"/sdcard/Download"}` |
+| `phone_pull` | ดึงไฟล์จากเครื่องเข้า `data/images` (ตรวจไบต์ตรงขนาดจริง) | `{"remote":"/sdcard/Download/cat.png"}` |
+| `phone_push` | วางรูปจาก gateway ไป `/sdcard/Pictures` + rescan ให้ picker เห็น | `{"local":"data/images/cat.png"}` |
 
 พฤติกรรมที่ตั้งใจให้ปลอดภัย:
 
@@ -75,7 +93,10 @@ PHONE_ALLOW_HOSTS=facebook.com,chatgpt.com
 | แอนิเมชัน/โฆษณา | ปุ่มอาจเลื่อนระหว่างอ่านกับแตะ → ถ้าแตะไม่ติด ให้ `phone_ui` ใหม่แล้วลองอีกครั้ง |
 | แบต/จอ | จอต้องตื่น; ตั้ง Keep awake หรือ `phone_key` ไม่มีปุ่มปลุกเพื่อความปลอดภัย |
 
-## งานรูทีน: เจนรูป/กราฟ → โพสต์ Facebook
+## ตัวอย่าง workflow (ไม่ใช่สูตรตายตัว): เจนรูป/กราฟ → โพสต์ Facebook
+
+ตัวอย่างนี้มีไว้ให้เห็นภาพว่า skill `media-handoff` จะพา agent ไปทางไหน — ทางจริงขึ้นกับ
+ว่าจอมีปุ่มอะไร และรูปไปอยู่โฟลเดอร์ไหน จงใจไม่เขียนเป็นลำดับที่ต้องทำตามเป๊ะ ๆ
 
 **ทางที่ควรใช้ (ไม่ต้องแตะจอเลย):** `image_generate` → ได้ path → `facebook_post`
 (ตอนนี้ `facebook_post` รองรับข้อความ+ลิงก์ ยังอัปรูปไม่ได้ — ต้องเพิ่ม `POST /{page}/photos` ก่อน)

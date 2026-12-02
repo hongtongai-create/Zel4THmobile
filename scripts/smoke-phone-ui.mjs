@@ -22,6 +22,10 @@ const screenB = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierar
 
 writeFileSync(path.join(work, "a.xml"), screenA);
 writeFileSync(path.join(work, "b.xml"), screenB);
+writeFileSync(
+  path.join(work, "listing.txt"),
+  "total 32\n-rw-rw---- 1 u0_a324 media_rw 20480 2026-12-02 23:25 cat.png\n-rw-rw---- 1 u0_a324 media_rw  1024 2026-12-02 23:20 notes.txt\n",
+);
 const log = path.join(work, "calls.log");
 writeFileSync(log, "");
 
@@ -35,11 +39,23 @@ if [ "$1" = "devices" ]; then
   if [ "$FAKE_NO_DEVICE" = "1" ]; then printf 'List of devices attached\\n\\n'; else printf 'List of devices attached\\nFAKE123\\tdevice\\n\\n'; fi
   exit 0
 fi
+if [ "$1" = "push" ]; then
+  printf 'push %s -> %s\n' "$2" "$3" >> "$log"
+  exit 0
+fi
 if [ "$1" = "shell" ]; then
   inner="$2"
   case "$inner" in
     *uiautomator*dump*)
       if grep -q '^input' "$log" 2>/dev/null; then cat "$FAKE_SCREEN_B"; else cat "$FAKE_SCREEN_A"; fi
+      exit 0
+      ;;
+    *"stat -c"*)
+      printf '2007\n'
+      exit 0
+      ;;
+    "ls -lt "*)
+      cat "$FAKE_LISTING"
       exit 0
       ;;
   esac
@@ -63,6 +79,7 @@ process.env.DATA_DIR = path.join(work, "data");
 process.env.FAKE_LOG = log;
 process.env.FAKE_SCREEN_A = path.join(work, "a.xml");
 process.env.FAKE_SCREEN_B = path.join(work, "b.xml");
+process.env.FAKE_LISTING = path.join(work, "listing.txt");
 
 const { tools } = await import(pathToFileURL(path.join(root, "extensions/plugins/phone-ui/index.mjs")).href);
 const tool = (name) => {
@@ -149,6 +166,40 @@ const shotPath = shot.match(/:\s(\/\S+\.png)/)?.[1];
 assert.ok(shotPath && existsSync(shotPath), "screenshot file should exist");
 assert.ok(readFileSync(shotPath).length > 1000, "screenshot should not be empty");
 check("phone_screen saves a real PNG file");
+
+const listing = await tool("ls").handler({});
+assert.match(listing, /cat\.png/);
+assert.doesNotMatch(listing, /notes\.txt/);
+check("phone_ls marks media and hides non-images by default");
+
+const listingAll = await tool("ls").handler({ all: true });
+assert.match(listingAll, /notes\.txt/);
+check("phone_ls all:true shows every file");
+
+const pulled = await tool("pull").handler({ remote: "/sdcard/Download/cat.png" });
+assert.match(pulled, /ดึงแล้ว: /);
+const pulledPath = pulled.match(/ดึงแล้ว: (\S+)/)?.[1];
+assert.ok(pulledPath && existsSync(pulledPath), "pulled file should exist on the gateway");
+assert.equal(readFileSync(pulledPath).length, 2007, "pulled bytes must match the phone's size");
+check("phone_pull copies the file and verifies its byte count");
+
+const badPull = await tool("pull").handler({ remote: "/data/local/tmp/x.png" });
+assert.match(badPull, /\/sdcard/);
+check("phone_pull refuses paths outside shared storage");
+
+mkdirSync(path.join(process.env.DATA_DIR, "images"), { recursive: true });
+const seed = path.join(process.env.DATA_DIR, "images", "seed.png");
+writeFileSync(seed, Buffer.alloc(2048, 7));
+const pushed = await tool("push").handler({ local: seed });
+assert.match(pushed, /วางแล้ว: \/sdcard\/Pictures\/seed\.png/);
+const pushLog = readFileSync(log, "utf8");
+assert.ok(pushLog.includes(`push ${seed} -> /sdcard/Pictures/seed.png`), "adb push should get the file and destination");
+assert.ok(pushLog.includes("MEDIA_SCANNER_SCAN_FILE"), "pushed media must be rescanned for pickers");
+check("phone_push copies into Pictures and rescans media");
+
+const badPush = await tool("push").handler({ local: "/etc/hosts" });
+assert.match(badPush, /อ่านไฟล์นอกโปรเจกต์/);
+check("phone_push refuses files outside the project");
 
 process.env.PHONE_SERIAL = "";
 process.env.FAKE_NO_DEVICE = "1";

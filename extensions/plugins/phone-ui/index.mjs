@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -24,6 +24,10 @@ function adbBin() {
 const LABEL = String(config.label ?? "Android phone");
 const DUMP_PATH = "/sdcard/zel4th-ui.xml";
 const MAX_LINES = 160;
+
+const DOWNLOADS = String(config.downloads ?? "/sdcard/Download");
+const PICTURES = String(config.pictures ?? "/sdcard/Pictures");
+const MAX_TRANSFER = 40 * 1024 * 1024;
 
 const allowHosts = String(process.env[`${ENV}_ALLOW_HOSTS`] || "")
   .split(",")
@@ -472,4 +476,154 @@ const waitTool = {
   },
 };
 
-export const tools = [screenTool, uiTool, tapTool, typeTool, keyTool, openTool, waitTool];
+function mediaDir() {
+  const base = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.resolve("data");
+  return path.join(base, "images");
+}
+
+function safeName(value) {
+  const name = path.basename(String(value)).replace(/[^\w.\-\u0e00-\u0e7f]+/g, "_").slice(0, 120);
+  return name || "file";
+}
+
+/** Only the shared storage is reachable: reading /data would be a different promise. */
+function phonePathProblem(value) {
+  const target = String(value ?? "").trim();
+  if (!target) return "ต้องระบุ path บนมือถือ";
+  if (!target.startsWith("/sdcard") && !target.startsWith("/storage")) {
+    return `เข้าถึงได้เฉพาะใต้ /sdcard หรือ /storage (ได้: ${target})`;
+  }
+  return null;
+}
+
+const lsTool = {
+  name: `${PREFIX}_ls`,
+  description:
+    `List files on ${LABEL} (default ${DOWNLOADS}), newest first. Images and videos are marked. ` +
+    "Use it to find an image downloaded from Drive before pulling it into the gateway.",
+  parameters: {
+    type: "object",
+    properties: {
+      dir: { type: "string", description: `Folder on the phone (default ${DOWNLOADS}).` },
+      all: { type: "boolean", description: "Include non-image files too." },
+    },
+    additionalProperties: false,
+  },
+  async handler(args) {
+    const dir = String(args.dir ?? DOWNLOADS).trim() || DOWNLOADS;
+    const problem = phonePathProblem(dir);
+    if (problem) return problem;
+    if (!(await ensureSerial())) return noDeviceMessage();
+
+    const result = await adb(["shell", `ls -lt ${quote(dir)} 2>&1 | head -60`], { timeoutMs: 15_000 });
+    const text = String(result.stdout ?? "").trim();
+    if (!text || /no such file|not a directory|permission denied/i.test(text)) {
+      return `อ่านโฟลเดอร์ ${dir} ไม่ได้: ${clip(text || result.stderr, 200)}`;
+    }
+    const lines = text.split("\n").filter((line) => line.trim() && !/^total\b/.test(line));
+    const media = /^(png|jpe?g|webp|gif|heic|heif|bmp|mp4|mov|webm)$/i;
+    const picked = lines.filter((line) => {
+      if (args.all) return true;
+      const name = line.trim().split(/\s+/).pop() ?? "";
+      return media.test(name.split(".").pop() ?? "");
+    });
+    if (!picked.length) return `${dir}: ไม่มีไฟล์${args.all ? "" : "รูป/วิดีโอ"} (ลอง all: true) — ${lines.length} รายการทั้งหมด`;
+    return (
+      `${dir} — ${picked.length} ไฟล์${args.all ? "" : " (รูป/วิดีโอ)"}\n${picked.join("\n")}\n\n` +
+      `ดึงออกมาด้วย ${PREFIX}_pull {\"remote\":\"${dir}/<ชื่อไฟล์>\"} — วางรูปเข้าเครื่องด้วย ${PREFIX}_push`
+    );
+  },
+};
+
+const pullTool = {
+  name: `${PREFIX}_pull`,
+  description:
+    `Copy a file from ${LABEL} into the gateway's data/images folder and return its absolute path. ` +
+    "This is how a generated image leaves the phone; verify the byte count it reports.",
+  parameters: {
+    type: "object",
+    properties: {
+      remote: { type: "string", description: "Absolute path on the phone, e.g. /sdcard/Download/cat.png" },
+      name: { type: "string", description: "Optional local file name (defaults to the remote basename)." },
+    },
+    required: ["remote"],
+    additionalProperties: false,
+  },
+  async handler(args) {
+    const remote = String(args.remote ?? "").trim();
+    const problem = phonePathProblem(remote);
+    if (problem) return problem;
+    if (!(await ensureSerial())) return noDeviceMessage();
+
+    const sized = await adb(["shell", `stat -c %s ${quote(remote)} 2>/dev/null || wc -c ${quote(remote)} 2>/dev/null`]);
+    const size = Number(String(sized.stdout ?? "").trim().split(/\s+/)[0]) || 0;
+    if (!size) return `ไม่พบไฟล์หรืออ่านไม่ได้: ${remote} (เรียก ${PREFIX}_ls ดูชื่อไฟล์จริง)`;
+    if (size > MAX_TRANSFER) {
+      return `ไฟล์ใหญ่เกิน ${Math.round(MAX_TRANSFER / 1024 / 1024)} MB (${Math.round(size / 1024 / 1024)} MB) — ย่อ/บีบอัดก่อน`;
+    }
+
+    const copied = await adb(["exec-out", `cat ${quote(remote)}`], { binary: true, timeoutMs: 90_000 });
+    const buffer = Buffer.isBuffer(copied.stdout) ? copied.stdout : Buffer.from(copied.stdout ?? "");
+    if (copied.code !== 0 || buffer.length !== size) {
+      return `ดึงไฟล์ไม่สำเร็จ (ได้ ${buffer.length}/${size} ไบต์): ${clip(copied.stderr || copied.message, 200)}`;
+    }
+
+    const dir = mediaDir();
+    await mkdir(dir, { recursive: true });
+    let name = safeName(args.name || path.posix.basename(remote));
+    const taken = await readdir(dir).catch(() => []);
+    if (taken.includes(name)) {
+      const ext = path.extname(name);
+      name = `${path.basename(name, ext)}-${Date.now()}${ext}`;
+    }
+    const file = path.join(dir, name);
+    await writeFile(file, buffer);
+    return `ดึงแล้ว: ${file} (${Math.round(buffer.length / 1024)} KB) — ใช้ path นี้ต่อได้ทันที`;
+  },
+};
+
+const pushTool = {
+  name: `${PREFIX}_push`,
+  description:
+    `Copy an image from the gateway into ${PICTURES} on ${LABEL} and rescan it, so the chat's attach button and galleries can pick it. ` +
+    "Local paths must stay inside the project/data folder.",
+  parameters: {
+    type: "object",
+    properties: {
+      local: { type: "string", description: "File on the gateway, e.g. data/images/cat.png" },
+      remote: { type: "string", description: `Destination on the phone (default ${PICTURES}/<name>).` },
+    },
+    required: ["local"],
+    additionalProperties: false,
+  },
+  async handler(args) {
+    const local = String(args.local ?? "").trim();
+    if (!local) return "ต้องระบุ local เช่น data/images/cat.png";
+    const abs = path.resolve(local);
+    const roots = [process.cwd(), mediaDir()].map((entry) => path.resolve(entry));
+    if (!roots.some((root) => abs === root || abs.startsWith(`${root}${path.sep}`))) {
+      return `อ่านไฟล์นอกโปรเจกต์/data ไม่ได้: ${abs}`;
+    }
+    const info = await stat(abs).catch(() => null);
+    if (!info || !info.isFile()) return `ไม่พบไฟล์บน gateway: ${abs}`;
+    if (info.size > MAX_TRANSFER) return `ไฟล์ใหญ่เกิน ${Math.round(MAX_TRANSFER / 1024 / 1024)} MB`;
+    if (!(await ensureSerial())) return noDeviceMessage();
+
+    const remote = String(args.remote ?? "").trim() || `${PICTURES}/${safeName(path.basename(abs))}`;
+    const problem = phonePathProblem(remote);
+    if (problem) return problem;
+
+    const sent = await adb(["push", abs, remote], { timeoutMs: 120_000 });
+    if (sent.code !== 0) return `วางไฟล์ไม่สำเร็จ: ${clip(sent.stderr || sent.message, 300)}`;
+    await adb([
+      "shell",
+      `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${remote} >/dev/null 2>&1; echo scanned`,
+    ]);
+    return (
+      `วางแล้ว: ${remote} (${Math.round(info.size / 1024)} KB) — รูปจะโผล่ในตัวเลือกไฟล์ของแชท ` +
+      `ถ้าไม่เห็นให้เปิด gallery ใหม่ จากนั้นแตะปุ่มแนบไฟล์ในแชทแล้วเลือกรูปนี้`
+    );
+  },
+};
+
+export const tools = [screenTool, uiTool, tapTool, typeTool, keyTool, openTool, waitTool, lsTool, pullTool, pushTool];

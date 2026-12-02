@@ -1,14 +1,16 @@
 {
   "name": "phone-ui",
-  "description": "Screen control for a connected Android phone over adb: screenshot, UI tree, tap by text, type, keys, wait for a screen.",
+  "description": "Primitive screen and file controls for a connected Android phone over adb: UI tree, tap by label, type, keys, open URL, wait, list/pull/push files.",
   "entry": "index.mjs",
-  "prompt": "The phone_* tools drive a real Android phone over adb. The agent cannot see images, so read the screen with phone_ui (indexed, tappable nodes) instead of guessing coordinates, and call phone_ui again after every action. Prefer phone_tap with a text label; use phone_wait to prove the screen changed before claiming success. Anything the operator must approve (posting, publishing, payments) should stop at a draft and be confirmed by the person, never fired unattended.",
+  "prompt": "The phone_* tools are primitive controls for a real Android phone over adb: read the UI tree, tap a labelled node, type, press a key, open an allowlisted URL, wait for a screen to change, and move files between the phone and the gateway. There is no fixed script — decide each next action from what the screen actually shows, and verify with a fresh read or a wait before saying something worked. You cannot see images, so reason from labels and file names. Never type passwords; ask the operator before anything leaves the phone (posting, paying, sending).",
   "config": {
     "toolPrefix": "phone",
     "label": "มือถือ Android (adb)",
     "serial": "",
     "adb": "adb",
     "ime": "adbkeyboard",
+    "downloads": "/sdcard/Download",
+    "pictures": "/sdcard/Pictures",
     "allowHosts": ["facebook.com", "m.facebook.com", "www.facebook.com", "chatgpt.com", "chat.openai.com"],
     "notes": "uiautomator dump ต้องรันเป็น shell (adb) ไม่ใช่ user ของแอป; ข้อความไทยต้องใช้ ADBKeyboard"
   }
