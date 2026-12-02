@@ -1,0 +1,15 @@
+{
+  "name": "phone-ui",
+  "description": "Screen control for a connected Android phone over adb: screenshot, UI tree, tap by text, type, keys, wait for a screen.",
+  "entry": "index.mjs",
+  "prompt": "The phone_* tools drive a real Android phone over adb. The agent cannot see images, so read the screen with phone_ui (indexed, tappable nodes) instead of guessing coordinates, and call phone_ui again after every action. Prefer phone_tap with a text label; use phone_wait to prove the screen changed before claiming success. Anything the operator must approve (posting, publishing, payments) should stop at a draft and be confirmed by the person, never fired unattended.",
+  "config": {
+    "toolPrefix": "phone",
+    "label": "มือถือ Android (adb)",
+    "serial": "",
+    "adb": "adb",
+    "ime": "adbkeyboard",
+    "allowHosts": ["facebook.com", "m.facebook.com", "www.facebook.com", "chatgpt.com", "chat.openai.com"],
+    "notes": "uiautomator dump ต้องรันเป็น shell (adb) ไม่ใช่ user ของแอป; ข้อความไทยต้องใช้ ADBKeyboard"
+  }
+}

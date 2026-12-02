@@ -1,6 +1,6 @@
 {
   "name": "zel4thmobile",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "private": true,
   "type": "module",
   "description": "Zel4THmobile: model selection, Telegram channel, Facebook posting, token-authenticated WebSocket gateway + board.",
@@ -19,7 +19,8 @@
     "icons": "node scripts/make-icons.mjs",
     "smoke": "node scripts/smoke.mjs",
     "smoke:ext": "node scripts/smoke-extensions.mjs",
-    "smoke:store": "node scripts/smoke-capability-store.mjs"
+    "smoke:store": "node scripts/smoke-capability-store.mjs",
+    "smoke:phone": "node scripts/smoke-phone-ui.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

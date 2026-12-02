@@ -699,6 +699,32 @@ input text 'hello%sworld' # เว้นวรรคใน input text ต้อ�
 | ปลั๊กอินไม่ขึ้นในบอร์ด | `{"action":"diagnostics"}` ดู `skipped`/`failed` + เหตุผล แล้ว `{"action":"reload"}` |
 | agent มองไม่เห็น tool เลย | ยังไม่ติ๊กปลั๊กอินในชีต agent (หรือติ๊กตัวอื่นไว้ = allowlist ปิดตัวนี้) |
 
+## คุมหน้าจอมือถือ (phone-ui)
+
+ปลั๊กอิน `extensions/plugins/phone-ui` ให้ agent แตะ/พิมพ์/กดปุ่มบนมือถือ Android ผ่าน **adb**
+โดย **อ่านจอเป็นข้อความ** (uiautomator) แล้วแตะตามชื่อปุ่ม — ไม่เดาพิกัด
+
+```bash
+adb pair 192.168.x.x:37xxx      # ครั้งแรก ครั้งเดียว
+adb connect 192.168.x.x:xxxxx
+adb devices                     # ต้องขึ้น device
+npm run smoke:phone             # 14 ข้อ กับ adb ปลอม (ไม่แตะมือถือจริง)
+```
+
+| tool | ทำอะไร |
+| --- | --- |
+| `phone_ui` | อ่านจอ: `#index "ข้อความ" id @x,y [tap]` |
+| `phone_tap` | แตะตามข้อความ / index / พิกัด (กำกวม = ไม่เดา) |
+| `phone_type` | พิมพ์ (ASCII ตรง ๆ, ไทยผ่าน ADBKeyboard) |
+| `phone_key` | back / home / enter / delete / tab / paste / recents |
+| `phone_open` | เปิด URL (allowlist) หรือแอป |
+| `phone_wait` | รอข้อความโผล่ — ตัวยืนยันผลจริง |
+| `phone_screen` | เก็บ PNG ลง `data/screens/` เป็นหลักฐานให้คนดู |
+
+ข้อจำกัด: `uiautomator` ต้องรันผ่าน adb (ไม่ใช่ Termux uid), หน้าจอล็อกอ่านได้แค่ systemui,
+พิมพ์ไทยต้องติดตั้ง ADBKeyboard, และโมเดลยัง **ดูภาพไม่ได้** จึงตรวจผลด้วยข้อความเท่านั้น
+รายละเอียด + สูตรงาน "เจนรูป → โพสต์ Facebook": [docs/phone-control.md](docs/phone-control.md)
+
 ## Board + gateway protocol
 
 board เปิด WebSocket ไปที่ `ws://<host>/ws?token=<GATEWAY_TOKEN>` (หรือ header
