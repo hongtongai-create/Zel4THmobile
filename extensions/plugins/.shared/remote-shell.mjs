@@ -47,30 +47,81 @@ function report(code, stdout, stderr) {
   return parts.join("\n");
 }
 
-/** Match the runtime host without opening an SSH connection. Explicit override is operator-only. */
-export function isLocalTarget({ prefix, host, user }, env = process.env) {
+/** Lowercase, no brackets, no `%iface` zone, no trailing dot. */
+function normalizeHost(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/%.*$/, "")
+    .replace(/\.$/, "");
+}
+
+let cachedAddresses = null;
+
+/**
+ * The machine's own addresses, read from the OS instead of Node's interface
+ * list: on Android/Termux `os.networkInterfaces()` often omits the Tailscale
+ * (tun) address, which made a gateway SSH back into its own device.
+ */
+export function localAddresses() {
+  if (cachedAddresses) return cachedAddresses;
+  const found = new Set();
+  for (const bin of ["ip", "/system/bin/ip"]) {
+    try {
+      const out = execFileSync(bin, ["-o", "addr", "show"], { encoding: "utf8", timeout: 2500 });
+      for (const match of out.matchAll(/\binet6?\s+(?:addr:)?([0-9a-f.:]+)/gi)) {
+        const address = normalizeHost(match[1]);
+        if (address) found.add(address);
+      }
+      if (found.size) break;
+    } catch { /* tool missing on this platform; try the next one */ }
+  }
+  if (!found.size) {
+    try {
+      const out = execFileSync("ifconfig", [], { encoding: "utf8", timeout: 2500 });
+      for (const match of out.matchAll(/\binet6?\s+(?:addr:)?([0-9a-f.:]+)/gi)) {
+        const address = normalizeHost(match[1]);
+        if (address) found.add(address);
+      }
+    } catch { /* no address tool: fall back to SSH, which is the safe default */ }
+  }
+  cachedAddresses = found;
+  return found;
+}
+
+/**
+ * Match the runtime host without opening an SSH connection.
+ *
+ * Identity comes from what the machine reports about itself (its own address
+ * list), not from the plugin's name: a target created from the board is called
+ * `t100_...`, and the old name-based check therefore missed the device it was
+ * running on. `ZEL4TH_LOCAL_TARGET` stays as the operator override.
+ */
+export function isLocalTarget({ prefix, host, user }, env = process.env, probe = localAddresses) {
   let localUser = "";
   try { localUser = os.userInfo().username; } catch {}
+  // A different login account is never silently mapped onto this process.
   if (user && user !== localUser) return false;
   const explicit = (env.ZEL4TH_LOCAL_TARGET || "").trim().toLowerCase();
   if (explicit) return explicit === prefix;
-  const localNames = new Set(["localhost", "127.0.0.1", "::1", os.hostname().toLowerCase()]);
+
+  const target = normalizeHost(host);
+  if (!target) return false;
+  if (["localhost", "127.0.0.1", "::1", normalizeHost(os.hostname())].includes(target)) return true;
+
   try {
     for (const addresses of Object.values(os.networkInterfaces())) {
-      for (const address of addresses || []) localNames.add(address.address.toLowerCase());
+      for (const address of addresses || []) {
+        if (normalizeHost(address.address) === target) return true;
+      }
     }
   } catch { /* Android may restrict network interface enumeration */ }
-  if (localNames.has(host.toLowerCase())) return true;
-  // Termux on the configured Vivo account: identify the device vendor as well
-  // as its login user; do not turn a Mac or another Android vendor into Vivo.
-  if (prefix === "vivo" && user && localUser === user &&
-      (process.platform === "android" || /com\.termux/.test(env.PREFIX || ""))) {
-    try {
-      return /^vivo$/i.test(execFileSync("/system/bin/getprop", ["ro.product.manufacturer"], {
-        encoding: "utf8", timeout: 2000,
-      }).trim());
-    } catch { return false; }
-  }
+
+  try {
+    if (probe().has(target)) return true;
+  } catch { /* a failed probe means "not proven local", so SSH */ }
+
   return false;
 }
 
