@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import path from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer } from "ws";
+import { parseClawHubSkillLink } from "../extensions/clawhub.js";
 import type { AgentHarness } from "../agent.js";
 import { AgentRegistry, type AgentProfile } from "../agents.js";
 import type { LineChannel } from "../channels/line.js";
@@ -336,6 +337,16 @@ export function createGateway(options: GatewayOptions) {
             return;
           }
           await broadcastAgents();
+          return;
+        }
+
+        case "extension.install.request": {
+          if (!approvals || !harness.extensions) throw new Error("extension system not ready");
+          const source = typeof msg.source === "string" ? msg.source.trim() : "";
+          const link = parseClawHubSkillLink(source);
+          if (!link && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(source)) throw new Error("Enter a registry extension name or a canonical ClawHub skill link");
+          approvals.request({action: "install", name: link?.slug ?? source, url: link ? source : undefined, sessionId: "board:operator"});
+          send(socket, {type: "extension.install.queued"});
           return;
         }
 

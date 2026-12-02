@@ -1,4 +1,6 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 
 /**
  * Builds shell tools that run on ONE remote machine over ssh.
@@ -45,6 +47,33 @@ function report(code, stdout, stderr) {
   return parts.join("\n");
 }
 
+/** Match the runtime host without opening an SSH connection. Explicit override is operator-only. */
+export function isLocalTarget({ prefix, host, user }, env = process.env) {
+  let localUser = "";
+  try { localUser = os.userInfo().username; } catch {}
+  if (user && user !== localUser) return false;
+  const explicit = (env.ZEL4TH_LOCAL_TARGET || "").trim().toLowerCase();
+  if (explicit) return explicit === prefix;
+  const localNames = new Set(["localhost", "127.0.0.1", "::1", os.hostname().toLowerCase()]);
+  try {
+    for (const addresses of Object.values(os.networkInterfaces())) {
+      for (const address of addresses || []) localNames.add(address.address.toLowerCase());
+    }
+  } catch { /* Android may restrict network interface enumeration */ }
+  if (localNames.has(host.toLowerCase())) return true;
+  // Termux on the configured Vivo account: identify the device vendor as well
+  // as its login user; do not turn a Mac or another Android vendor into Vivo.
+  if (prefix === "vivo" && user && localUser === user &&
+      (process.platform === "android" || /com\.termux/.test(env.PREFIX || ""))) {
+    try {
+      return /^vivo$/i.test(execFileSync("/system/bin/getprop", ["ro.product.manufacturer"], {
+        encoding: "utf8", timeout: 2000,
+      }).trim());
+    } catch { return false; }
+  }
+  return false;
+}
+
 export function createRemoteShellTools(config) {
   const prefix = String(config.toolPrefix ?? "remote").toLowerCase();
   const envHost = process.env[`${prefix.toUpperCase()}_HOST`];
@@ -56,6 +85,10 @@ export function createRemoteShellTools(config) {
   const target = user ? `${user}@${host}` : host;
   const label = String(config.label ?? host);
   const notes = String(config.notes ?? "").trim();
+  const local = isLocalTarget({ prefix, host, user });
+  const transport = local ? "local gateway shell (no SSH)" : `SSH to ${target}:${port}`;
+  const shell = process.env.PREFIX?.includes("com.termux") ? path.join(process.env.PREFIX, "bin/sh") : "/bin/sh";
+  const commandArgs = command => local ? ["-c", command] : sshArgs(command);
 
   // The board decides which of the three tools this machine exposes at all.
   // A read-only machine simply has no write tool, instead of rejecting one.
@@ -99,8 +132,8 @@ export function createRemoteShellTools(config) {
   function runRemote(remoteCommand, timeoutMs) {
     return new Promise((resolve) => {
       execFile(
-        "ssh",
-        sshArgs(remoteCommand),
+        local ? shell : "ssh",
+        commandArgs(remoteCommand),
         { timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
         (error, stdout, stderr) => {
           const code = error ? (typeof error.code === "number" ? error.code : 255) : 0;
@@ -114,9 +147,9 @@ export function createRemoteShellTools(config) {
   const runTool = {
     name: `${prefix}_run`,
     description:
-      `Run a shell command on ${label} (${target}:${port}) over ssh. Returns exit code, stdout and stderr. ` +
+      `Run a shell command on ${label} using ${transport}. Returns exit code, stdout and stderr. ` +
       (notes ? `${notes} ` : "") +
-      "Nothing runs on the gateway host itself.",
+      (local ? "This IS the gateway host. Execute directly; never SSH back into this host." : "Nothing runs on the gateway host itself."),
     parameters: {
       type: "object",
       properties: {
@@ -141,7 +174,7 @@ export function createRemoteShellTools(config) {
 
   const readTool = {
     name: `${prefix}_read`,
-    description: `Read a text file on ${label}. Large files are clipped.`,
+    description: `Read a text file on ${label} using ${transport}. Large files are clipped.`,
     parameters: {
       type: "object",
       properties: {
@@ -158,7 +191,7 @@ export function createRemoteShellTools(config) {
 
   const writeTool = {
     name: `${prefix}_write`,
-    description: `Create or replace a file on ${label}, creating parent directories.`,
+    description: `Create or replace a file on ${label} using ${transport}, creating parent directories.`,
     parameters: {
       type: "object",
       properties: {
@@ -174,10 +207,10 @@ export function createRemoteShellTools(config) {
       const bytes = Buffer.byteLength(content, "utf8");
       if (bytes > MAX_WRITE_BYTES) return `ไฟล์ใหญ่เกิน ${MAX_WRITE_BYTES} ไบต์ (${bytes})`;
 
-      const parent = file.replace(/\/[^/]*$/, "");
+      const parent = path.posix.dirname(file);
       const remote = `mkdir -p -- ${shellQuote(parent)} && cat > ${shellQuote(file)}`;
       return new Promise((resolve) => {
-        const child = spawn("ssh", sshArgs(remote), { stdio: ["pipe", "pipe", "pipe"] });
+        const child = spawn(local ? shell : "ssh", commandArgs(remote), { stdio: ["pipe", "pipe", "pipe"] });
         let stdout = "";
         let stderr = "";
         const timer = setTimeout(() => {
@@ -192,7 +225,7 @@ export function createRemoteShellTools(config) {
         });
         child.on("error", (error) => {
           clearTimeout(timer);
-          resolve(`ssh ใช้ไม่ได้: ${error.message}`);
+          resolve(`${local ? "local shell" : "ssh"} ใช้ไม่ได้: ${error.message}`);
         });
         child.on("close", (code) => {
           clearTimeout(timer);

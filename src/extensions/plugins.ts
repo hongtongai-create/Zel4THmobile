@@ -10,6 +10,7 @@ type PluginManifest = {
   description?: string;
   entry?: string;
   prompt?: string;
+  config?: { toolPrefix?: string; host?: string };
 };
 
 type PluginModule = {
@@ -123,7 +124,9 @@ export async function loadPlugins(dir: string, log: Logger): Promise<PluginLoadR
       const tools = exported.filter(isTool);
       const invalid = exported.length - tools.length;
       const promptSource = loaded.prompt ?? fallback.prompt ?? manifest.prompt;
-      const prompt = typeof promptSource === "string" && promptSource.trim() ? promptSource.trim() : null;
+      const prompt = manifest.config?.host && manifest.config.toolPrefix && tools.some(tool => tool.description.includes("local gateway shell (no SSH)"))
+        ? tools.map(tool => tool.description).join("\n")
+        : typeof promptSource === "string" && promptSource.trim() ? promptSource.trim() : null;
 
       if (tools.length === 0 && !prompt) {
         const reason =

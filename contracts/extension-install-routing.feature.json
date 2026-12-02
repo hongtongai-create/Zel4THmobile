@@ -1,0 +1,24 @@
+{
+  "id": "zel4thmobile.extension-install-routing",
+  "owner": "Zel4THmobile runtime",
+  "version": "0.1.0",
+  "state": "experimental",
+  "scope": ["board/", "src/extensions/", "src/tools/extensions.ts", "src/gateway/server.ts", "src/agent.ts", "extensions/plugins/.shared/", "scripts/smoke-extension-routing.mjs", "docs/extension-install-routing.md", "contracts/extension-install-routing.feature.json"],
+  "parts": {
+    "config": "existing Extension config, optional ZEL4TH_LOCAL_TARGET, existing per-agent grants",
+    "theme": "board/styles.css scoped extension form",
+    "ui": "existing Board drawer and approval sheet",
+    "logic": "src/extensions/clawhub.ts, existing HubClient/ApprovalQueue and shared shell plugin"
+  },
+  "lifecycle": {
+    "start": "authenticated WS extension.install.request, existing approval and reload; shell transport selected on plugin load",
+    "stop": "existing remove/reload, or revert source; no new persistent service"
+  },
+  "dependencies": ["existing Node.js runtime and gateway", "ClawHub public skill API for URL import only"],
+  "auth": "existing authenticated operator WebSocket and approval gate; preserve existing agent permissions; no automatic hook execution",
+  "evidence": {
+    "tests": "typecheck/build, smoke, smoke:ext, scripts/smoke-extension-routing.mjs PASS; isolated physical Vivo local read-only execution PASS",
+    "commit": "self (review branch)",
+    "artifact": "docs/extension-install-routing.md; production mobile acceptance pending"
+  }
+}
