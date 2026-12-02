@@ -8,6 +8,10 @@ export type ApprovalRequest = {
   action: ApprovalAction;
   name: string;
   url?: string;
+  /** Capability kind, when the requester already knows it, for a precise card. */
+  kind?: string;
+  /** Pasted SKILL.md body; installed without touching the network. */
+  payload?: string;
   sessionId: string;
   agentId: string | null;
   createdAt: string;
@@ -19,6 +23,8 @@ export type ApprovalInput = {
   action: ApprovalAction;
   name?: string;
   url?: string;
+  kind?: string;
+  payload?: string;
   sessionId: string;
   agentId?: string | null;
 };
@@ -49,6 +55,8 @@ export class ApprovalQueue {
       action: input.action,
       name: (input.name ?? "").trim(),
       url: input.url,
+      kind: input.kind,
+      payload: input.payload,
       sessionId: input.sessionId,
       agentId: input.agentId ?? null,
       createdAt: now.toISOString(),

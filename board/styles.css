@@ -1932,7 +1932,131 @@ body.voice-loop .composer {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #6ee7b7) 45%, transparent) inset;
 }
 
-/* Extension install controls live only in the existing drawer. */
-#extension-install-form { display: grid; gap: 8px; margin: 8px 0 12px; }
-#extension-install-form input { width: 100%; min-width: 0; box-sizing: border-box; }
-#extension-install-status { overflow-wrap: anywhere; white-space: pre-wrap; }
+/* ---------- capability store ---------- */
+
+#capability-sheet.sheet { width: min(560px, 100%); }
+
+.cap-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+
+.cap-tab {
+  flex: 1;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cap-tab.active {
+  color: #0a0c11;
+  background: var(--accent, #6ee7b7);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.cap-panel { display: grid; gap: 8px; }
+.cap-panel[hidden] { display: none; }
+#capability-panel-discover input,
+#capability-panel-import textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.cap-card {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel-2);
+  font-size: 13px;
+}
+
+.cap-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.cap-icon { font-size: 20px; line-height: 1; }
+.cap-title { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.cap-title strong { font-size: 14px; word-break: break-word; }
+.cap-kind { color: var(--muted); font-size: 11px; }
+
+.cap-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.cap-chip.ready { color: #0a0c11; background: var(--accent, #6ee7b7); border-color: transparent; font-weight: 600; }
+.cap-chip.ok { color: var(--accent, #6ee7b7); border-color: var(--accent-dim, #2f6b55); }
+.cap-chip.wait, .cap-chip.warn { color: #f7d774; border-color: #6b5c22; }
+.cap-chip.bad { color: var(--danger, #f87171); border-color: #4a2a2a; }
+.cap-chip.off { color: var(--muted); }
+
+.cap-desc { margin: 0; color: var(--text); }
+.cap-detail { margin: 0; }
+
+.cap-agents { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.cap-agents-label { width: 100%; color: var(--muted); font-size: 11px; }
+
+.cap-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px 4px 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cap-agent.on {
+  color: var(--text);
+  border-color: var(--accent-dim, #2f6b55);
+  background: color-mix(in srgb, var(--accent, #6ee7b7) 14%, transparent);
+}
+
+.cap-agent-avatar {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  overflow: hidden;
+}
+
+.cap-agent-avatar.sprite {
+  background-size: 300% 100%;
+  background-position: left center;
+  background-repeat: no-repeat;
+}
+
+.cap-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cap-actions button { flex: 1; min-width: 88px; }
+
+.cap-preview {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}

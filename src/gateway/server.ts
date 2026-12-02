@@ -12,6 +12,7 @@ import type { LineChannel } from "../channels/line.js";
 import type { Config } from "../config.js";
 import type { ApprovalQueue } from "../extensions/approvals.js";
 import { ApprovalService } from "../extensions/approval-service.js";
+import { CapabilityStore } from "../extensions/store.js";
 import {
   listTargets,
   probeTarget,
@@ -121,6 +122,18 @@ export function createGateway(options: GatewayOptions) {
   const approvalService =
     options.approvalService ??
     (approvals ? new ApprovalService(approvals, () => harness.extensions ?? null) : null);
+
+  // One store backs the board's Capability Store; it reads the Extension Manager,
+  // the agent registry and the approval queue instead of keeping its own state.
+  const capabilities = harness.extensions
+    ? new CapabilityStore({
+        manager: harness.extensions,
+        agents,
+        approvals: approvals ?? null,
+        tools: () => harness.tools.names(),
+        dataDir: config.dataDir,
+      })
+    : null;
 
   const clients = new Set<WebSocket>();
   const wss = new WebSocketServer({ noServer: true });
@@ -251,6 +264,22 @@ export function createGateway(options: GatewayOptions) {
     return dir;
   }
 
+  async function capabilitiesState() {
+    return {
+      type: "capabilities.state" as const,
+      capabilities: capabilities ? await capabilities.cards() : [],
+    };
+  }
+
+  async function broadcastCapabilities(): Promise<void> {
+    if (!capabilities) return;
+    try {
+      broadcast(await capabilitiesState());
+    } catch (error) {
+      log.warn(`could not build capability cards: ${(error as Error).message}`);
+    }
+  }
+
   function approvalsState() {
     return {
       type: "approvals.state",
@@ -261,7 +290,10 @@ export function createGateway(options: GatewayOptions) {
   }
 
   // Every queued request, approval and rejection reaches all open boards.
-  approvals?.onChange(() => broadcast(approvalsState()));
+  approvals?.onChange(() => {
+    broadcast(approvalsState());
+    void broadcastCapabilities();
+  });
 
   function sessionIdOf(msg: ClientMessage): string | null {
     const sessionId = typeof msg.sessionId === "string" ? msg.sessionId : "";
@@ -354,14 +386,98 @@ export function createGateway(options: GatewayOptions) {
           send(socket, approvalsState());
           return;
 
+        case "extensions.cards":
+          send(socket, await capabilitiesState());
+          return;
+
+        case "extensions.catalog": {
+          if (!capabilities) throw new Error("extension system not ready");
+          const query = typeof msg.query === "string" ? msg.query : "";
+          const result = await capabilities.catalog(query);
+          send(socket, { type: "extensions.catalog", entries: result.entries, error: result.error, query });
+          return;
+        }
+
+        case "extensions.preview": {
+          if (!capabilities) throw new Error("extension system not ready");
+          const source = typeof msg.source === "string" ? msg.source : "";
+          send(socket, { type: "extensions.preview", preview: await capabilities.preview(source) });
+          return;
+        }
+
+        case "extensions.install": {
+          if (!capabilities) throw new Error("extension system not ready");
+          const source = typeof msg.source === "string" ? msg.source : "";
+          const queued = await capabilities.install(source);
+          send(socket, {
+            type: "extensions.install.queued",
+            preview: queued.preview,
+            requestId: queued.request.id,
+          });
+          await broadcastCapabilities();
+          send(socket, approvalsState());
+          return;
+        }
+
+        case "extensions.remove": {
+          if (!capabilities) throw new Error("extension system not ready");
+          const id = typeof msg.id === "string" ? msg.id : "";
+          const request = await capabilities.remove(id);
+          send(socket, { type: "extensions.install.queued", requestId: request.id });
+          await broadcastCapabilities();
+          send(socket, approvalsState());
+          return;
+        }
+
+        case "extensions.assign": {
+          if (!capabilities) throw new Error("extension system not ready");
+          const id = typeof msg.id === "string" ? msg.id : "";
+          const agentId = typeof msg.agentId === "string" ? msg.agentId : "";
+          const message = await capabilities.assign(id, agentId, msg.granted === true);
+          send(socket, { type: "extensions.result", ok: true, message });
+          await broadcastAgents();
+          await broadcastCapabilities();
+          return;
+        }
+
+        case "extensions.toggle": {
+          if (!capabilities) throw new Error("extension system not ready");
+          const id = typeof msg.id === "string" ? msg.id : "";
+          const message = await capabilities.toggle(id, msg.enabled === true);
+          send(socket, { type: "extensions.result", ok: true, message, tools: harness.tools.names() });
+          await broadcastAgents();
+          await broadcastCapabilities();
+          return;
+        }
+
+        case "extensions.test": {
+          if (!capabilities) throw new Error("extension system not ready");
+          const id = typeof msg.id === "string" ? msg.id : "";
+          const agentId = typeof msg.agentId === "string" ? msg.agentId : "";
+          const result = await capabilities.test(id, agentId || undefined);
+          send(socket, { type: "extensions.test", id, ...result });
+          await broadcastCapabilities();
+          return;
+        }
+
         case "approval.approve": {
           const id = typeof msg.id === "string" ? msg.id : "";
           if (!approvalService) {
             send(socket, { type: "approval.result", id, ok: false, message: "extension system ไม่พร้อมใช้งาน" });
             return;
           }
+          const pending = approvals?.get(id) ?? null;
+          if (capabilities && pending?.name) capabilities.beginInstall(pending.name);
+          await broadcastCapabilities();
           const outcome = await approvalService.approve(id);
-          if (outcome.ok) await broadcastAgents();
+          if (capabilities && pending?.name) capabilities.endInstall(pending.name);
+          if (outcome.ok && capabilities && pending?.action === "remove" && pending.name) {
+            await capabilities.pruneGrants(pending.name);
+          }
+          if (outcome.ok) {
+            await broadcastAgents();
+            await broadcastCapabilities();
+          }
           send(socket, { type: "approval.result", id: outcome.id ?? id, ok: outcome.ok, message: outcome.message });
           return;
         }
@@ -548,6 +664,7 @@ export function createGateway(options: GatewayOptions) {
           extensions: harness.extensions?.summary() ?? null,
           diagnostics: diagnostics(),
           extensionWrites: config.agentExtensionWrites,
+          capabilities: capabilities ? await capabilities.cards() : [],
           approvals: approvals?.list() ?? [],
           line: line?.status() ?? null,
           agents: state.agents,

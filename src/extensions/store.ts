@@ -1,0 +1,699 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { AgentRegistry } from "../agents.js";
+import type { ApprovalQueue, ApprovalRequest } from "./approvals.js";
+import { parseClawHubSkillLink, resolveClawHubSkill } from "./clawhub.js";
+import type { ExtensionManager } from "./index.js";
+import type { ExtensionKind, InstalledEntry } from "./types.js";
+
+/**
+ * The Capability Store: a read/write view over the Extension Manager that the
+ * board can render without a model call. Everything here reflects real state
+ * (installed folders, load diagnostics, the approval queue, the tool registry),
+ * never a placeholder, so a card that says READY was actually checked.
+ */
+
+export type CapabilityStatus =
+  | "NOT INSTALLED"
+  | "WAITING APPROVAL"
+  | "INSTALLING"
+  | "NEED CONFIG"
+  | "INSTALLED"
+  | "READY"
+  | "ERROR"
+  | "DISABLED";
+
+export type CapabilityAgent = {
+  id: string;
+  name: string;
+  emoji: string;
+  sprite: string | null;
+  color: string;
+  granted: boolean;
+};
+
+export type CapabilityCard = {
+  /** `kind:name` for installed items, `waiting:name` for a queued install. */
+  id: string;
+  kind: ExtensionKind | "unknown";
+  name: string;
+  version: string | null;
+  description: string;
+  kindLabel: string;
+  tools: string[];
+  status: CapabilityStatus;
+  detail: string;
+  disabled: boolean;
+  verifiedAt: string | null;
+  agents: CapabilityAgent[];
+};
+
+export type CatalogEntry = {
+  name: string;
+  kind: ExtensionKind;
+  version: string | null;
+  description: string;
+  installed: boolean;
+};
+
+export type ImportPreview = {
+  ok: boolean;
+  installable: boolean;
+  source: "clawhub" | "registry" | "markdown" | "unsupported";
+  kind: ExtensionKind | "unknown";
+  name: string | null;
+  version: string | null;
+  description: string;
+  detail: string;
+  alreadyInstalled: boolean;
+};
+
+export type TestResult = { ok: boolean; message: string; status: CapabilityStatus };
+
+const KIND_LABEL: Record<ExtensionKind | "unknown", string> = {
+  skill: "สกิล · คำแนะนำ",
+  plugin: "ปลั๊กอิน · เครื่องมือ",
+  mcp: "MCP · เชื่อมต่อภายนอก",
+  unknown: "ไม่ทราบประเภท",
+};
+
+const KIND_HELP: Record<ExtensionKind | "unknown", string> = {
+  skill: "คำแนะนำการทำงานที่ agent อ่านแล้วทำตามเองเมื่อตรงกับงาน",
+  plugin: "เพิ่มเครื่องมือใหม่ที่ agent เรียกใช้ได้",
+  mcp: "เชื่อมต่อเครื่องมือหรือข้อมูลจากภายนอกผ่าน MCP",
+  unknown: "ระบบยังตรวจประเภทไม่ได้",
+};
+
+const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+type StoredState = { version: 1; verified: Record<string, string> };
+
+function parseId(id: string): { kind: ExtensionKind | "unknown"; name: string } {
+  const colon = id.indexOf(":");
+  if (colon <= 0) throw new Error(`ไม่รู้จักรายการ "${id}"`);
+  const rawKind = id.slice(0, colon);
+  const kind: ExtensionKind | "unknown" =
+    rawKind === "skill" || rawKind === "plugin" || rawKind === "mcp" ? rawKind : "unknown";
+  return { kind, name: id.slice(colon + 1) };
+}
+
+function slug(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
+}
+
+/** Frontmatter name first, then the first heading, so a pasted SKILL.md names itself. */
+export function nameFromMarkdown(markdown: string): string | null {
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(markdown);
+  if (frontmatter) {
+    const line = /^name:\s*(.+)$/m.exec(frontmatter[1] ?? "");
+    const candidate = slug((line?.[1] ?? "").trim().replace(/^["']|["']$/g, ""));
+    if (candidate && NAME_PATTERN.test(candidate)) return candidate;
+  }
+  const heading = /^#\s+(.+)$/m.exec(markdown);
+  const fromHeading = heading ? slug(heading[1] ?? "") : "";
+  return fromHeading && NAME_PATTERN.test(fromHeading) ? fromHeading : null;
+}
+
+function descriptionFromMarkdown(markdown: string): string {
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(markdown);
+  if (frontmatter) {
+    const line = /^description:\s*(.+)$/m.exec(frontmatter[1] ?? "");
+    if (line?.[1]) return line[1].trim().replace(/^["']|["']$/g, "").slice(0, 400);
+  }
+  const heading = /^#\s+(.+)$/m.exec(markdown);
+  return heading?.[1]?.trim().slice(0, 400) ?? "";
+}
+
+function looksLikeMarkdown(text: string): boolean {
+  if (/^---\n/.test(text)) return true;
+  if (text.includes("\n") && /^#\s+/m.test(text)) return true;
+  return text.length > 40 && text.includes("\n");
+}
+
+export type CapabilityStoreDeps = {
+  manager: ExtensionManager;
+  agents: AgentRegistry;
+  approvals: ApprovalQueue | null;
+  /** Live tool names from the registry, for the READY check. */
+  tools: () => string[];
+  dataDir: string;
+};
+
+export class CapabilityStore {
+  private readonly stateFile: string;
+  private verified: Record<string, string> = {};
+  private verifiedLoaded = false;
+  private installing = new Set<string>();
+
+  constructor(private readonly deps: CapabilityStoreDeps) {
+    this.stateFile = path.join(deps.dataDir, "capabilities.json");
+  }
+
+  private async loadState(): Promise<void> {
+    if (this.verifiedLoaded) return;
+    this.verifiedLoaded = true;
+    try {
+      const parsed = JSON.parse(await readFile(this.stateFile, "utf8")) as Partial<StoredState>;
+      if (parsed && typeof parsed.verified === "object" && parsed.verified) {
+        this.verified = Object.fromEntries(
+          Object.entries(parsed.verified).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string",
+          ),
+        );
+      }
+    } catch {
+      this.verified = {};
+    }
+  }
+
+  private async saveState(): Promise<void> {
+    try {
+      await mkdir(path.dirname(this.stateFile), { recursive: true });
+      const state: StoredState = { version: 1, verified: this.verified };
+      await writeFile(this.stateFile, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+    } catch {
+      // Verification is a convenience; a read-only data dir must not break the board.
+    }
+  }
+
+  /** Marks an approved install as running so the card can show INSTALLING. */
+  beginInstall(name: string): void {
+    if (name) this.installing.add(name);
+  }
+
+  endInstall(name: string): void {
+    this.installing.delete(name);
+  }
+
+  /** The name an agent profile stores when this capability is granted. */
+  private grantName(entry: InstalledEntry): string {
+    if (entry.kind === "skill") {
+      const skill = this.deps.manager.skillList.find(
+        (item) => path.basename(item.dir) === entry.name || item.name === entry.name,
+      );
+      return skill?.name ?? entry.name;
+    }
+    if (entry.kind === "plugin") {
+      const plugin = this.deps.manager.pluginList.find(
+        (item) => path.basename(item.dir) === entry.name || item.name === entry.name,
+      );
+      return plugin?.name ?? entry.name;
+    }
+    return entry.name;
+  }
+
+  private description(entry: InstalledEntry): string {
+    if (entry.kind === "skill") {
+      const skill = this.deps.manager.skillList.find(
+        (item) => path.basename(item.dir) === entry.name || item.name === entry.name,
+      );
+      if (skill?.description) return skill.description;
+    }
+    if (entry.kind === "plugin") {
+      const plugin = this.deps.manager.pluginList.find(
+        (item) => path.basename(item.dir) === entry.name || item.name === entry.name,
+      );
+      if (plugin?.description) return plugin.description;
+    }
+    return entry.description ?? "";
+  }
+
+  private toolsOf(entry: InstalledEntry): string[] {
+    const summary = this.deps.manager.summary();
+    if (entry.kind === "plugin") {
+      const key = Object.keys(summary.pluginTools).find(
+        (name) => name === entry.name || name === this.grantName(entry),
+      );
+      return key ? summary.pluginTools[key] ?? [] : [];
+    }
+    if (entry.kind === "mcp") {
+      const runtime = this.deps.manager.mcpServerTools(entry.name);
+      return runtime;
+    }
+    return [];
+  }
+
+  private agentCards(entry: InstalledEntry, agents: Awaited<ReturnType<AgentRegistry["list"]>>): CapabilityAgent[] {
+    const grant = this.grantName(entry);
+    const field = entry.kind === "skill" ? "skills" : entry.kind === "plugin" ? "plugins" : "mcp";
+    return agents.map((agent) => {
+      const selection = agent[field];
+      return {
+        id: agent.id,
+        name: agent.name,
+        emoji: agent.emoji,
+        sprite: agent.sprite,
+        color: agent.color,
+        granted: selection === null || selection.includes(grant),
+      };
+    });
+  }
+
+  async cards(): Promise<CapabilityCard[]> {
+    await this.loadState();
+    const manager = this.deps.manager;
+    const [installed, agents] = await Promise.all([manager.installed(), this.deps.agents.list()]);
+    const summary = manager.summary();
+    const diagnostics = manager.diagnostics();
+    const pending = this.deps.approvals?.list() ?? [];
+    const cards: CapabilityCard[] = [];
+
+    for (const entry of installed) {
+      const id = `${entry.kind}:${entry.name}`;
+      const grant = this.grantName(entry);
+      const issue = diagnostics.find(
+        (item) => item.name === entry.name || item.name === grant,
+      );
+      const tools = this.toolsOf(entry);
+      const disabled = !manager.enabled(grant) && !manager.enabled(entry.name);
+
+      let status: CapabilityStatus = "INSTALLED";
+      let detail = "ติดตั้งแล้ว — กดทดสอบเพื่อยืนยันว่า agent ใช้งานได้จริง";
+
+      if (disabled) {
+        status = "DISABLED";
+        detail = "ปิดใช้งานอยู่ — agent จะไม่ได้รับสกิลหรือเครื่องมือนี้";
+      } else if (this.installing.has(entry.name) || this.installing.has(grant)) {
+        status = "INSTALLING";
+        detail = "กำลังติดตั้งและโหลดใหม่…";
+      } else if (issue?.status === "failed") {
+        status = "ERROR";
+        detail = `โหลดไม่สำเร็จ: ${issue.reason}`;
+      } else if (entry.kind === "mcp" && !summary.mcp.includes(entry.name)) {
+        status = "NEED CONFIG";
+        detail = "เซิร์ฟเวอร์ MCP ยังไม่ทำงาน — ตรวจ command/args/env ใน extensions/mcp.json";
+      } else if (entry.kind === "plugin" && tools.length === 0) {
+        status = "ERROR";
+        detail = issue?.reason ?? "ปลั๊กอินไม่ส่งเครื่องมือออกมา (ตรวจ entry ใน plugin.json)";
+      } else if (entry.kind === "skill" && !manager.skillList.some((skill) => skill.name === grant)) {
+        status = "ERROR";
+        detail = "อ่าน SKILL.md ไม่ได้ หรือเนื้อหาว่าง";
+      } else if (this.verified[id]) {
+        status = "READY";
+        detail = `ทดสอบผ่านเมื่อ ${new Date(this.verified[id]!).toLocaleString("th-TH")}`;
+      }
+
+      cards.push({
+        id,
+        kind: entry.kind,
+        name: entry.name,
+        version: entry.version,
+        description: this.description(entry) || KIND_HELP[entry.kind],
+        kindLabel: KIND_LABEL[entry.kind],
+        tools,
+        status,
+        detail,
+        disabled,
+        verifiedAt: this.verified[id] ?? null,
+        agents: this.agentCards(entry, agents),
+      });
+    }
+
+    const seen = new Set(cards.map((card) => card.name));
+    for (const request of pending) {
+      if (request.action !== "install" || !request.name || seen.has(request.name)) continue;
+      const kind =
+        request.kind === "skill" || request.kind === "plugin" || request.kind === "mcp"
+          ? request.kind
+          : "unknown";
+      cards.push({
+        id: `waiting:${request.name}`,
+        kind,
+        name: request.name,
+        version: null,
+        description: KIND_HELP[kind],
+        kindLabel: KIND_LABEL[kind],
+        tools: [],
+        status: "WAITING APPROVAL",
+        detail: "รออนุมัติจากคุณ — ยังไม่มีอะไรถูกติดตั้งลงเครื่อง",
+        disabled: false,
+        verifiedAt: null,
+        agents: [],
+      });
+    }
+
+    return cards.sort((a, b) => a.status.localeCompare(b.status) || a.name.localeCompare(b.name));
+  }
+
+  /** Registry entries, plus each one's real installed state. */
+  async catalog(query: string): Promise<{ entries: CatalogEntry[]; error: string | null }> {
+    const hub = this.deps.manager.hub;
+    if (!hub.configured) {
+      return {
+        entries: [],
+        error: "ยังไม่ได้ตั้งค่า registry (CLAWHUB_URL) — ใช้ช่องนำเข้าด้วยลิงก์หรือ SKILL.md แทน",
+      };
+    }
+    try {
+      const installed = await this.deps.manager.installed();
+      const entries = await hub.search(query);
+      return {
+        entries: entries.map((entry) => ({
+          name: entry.name,
+          kind: entry.kind,
+          version: entry.version ?? null,
+          description: entry.description ?? "",
+          installed: installed.some(
+            (item) => item.name === entry.name && item.kind === entry.kind,
+          ),
+        })),
+        error: null,
+      };
+    } catch (error) {
+      return { entries: [], error: (error as Error).message };
+    }
+  }
+
+  /** Detects what a pasted link or document is, before anything is changed. */
+  async preview(rawSource: string): Promise<ImportPreview> {
+    const source = rawSource.trim();
+    const empty: ImportPreview = {
+      ok: false,
+      installable: false,
+      source: "unsupported",
+      kind: "unknown",
+      name: null,
+      version: null,
+      description: "",
+      detail: "วางลิงก์หรือ SKILL.md ก่อน",
+      alreadyInstalled: false,
+    };
+    if (!source) return empty;
+
+    const link = parseClawHubSkillLink(source);
+    if (link) {
+      try {
+        const entry = await resolveClawHubSkill(source);
+        const installed = (await this.deps.manager.installed()).some(
+          (item) => item.name === entry.name && item.kind === "skill",
+        );
+        return {
+          ok: true,
+          installable: !installed,
+          source: "clawhub",
+          kind: "skill",
+          name: entry.name,
+          version: entry.version ?? null,
+          description: entry.description ?? "",
+          detail: installed
+            ? "สกิลนี้ติดตั้งอยู่แล้ว — ถอนก่อนจึงจะติดตั้งซ้ำได้"
+            : "ตรวจแล้ว: ลิงก์ ClawHub ถูกต้อง ผ่านการสแกนความปลอดภัย และ checksum ตรงทุกไฟล์",
+          alreadyInstalled: installed,
+        };
+      } catch (error) {
+        return {
+          ...empty,
+          source: "clawhub",
+          name: link.slug,
+          detail: `ยังติดตั้งไม่ได้: ${(error as Error).message}`,
+        };
+      }
+    }
+
+    if (/^(https?|git):\/\//i.test(source)) {
+      const github = /github\.com/i.test(source);
+      return {
+        ...empty,
+        detail: github
+          ? "ยังไม่รองรับ GitHub URL โดยตรง — ใส่ลิงก์หน้า ClawHub หรือวางเนื้อหา SKILL.md แทน (ระบบจะไม่รันสคริปต์ติดตั้งจากภายนอก)"
+          : "รองรับเฉพาะลิงก์หน้า ClawHub (https://clawhub.ai/<owner>/skills/<name>) หรือชื่อใน registry",
+      };
+    }
+
+    if (/\.(zip|gz|tgz)$/i.test(source) || /\.(zip|gz|tgz)\?/i.test(source)) {
+      return {
+        ...empty,
+        detail: "ยังไม่รองรับไฟล์ ZIP/TAR — ระบบไม่แตกแพ็กเกจที่มาพร้อมสคริปต์ติดตั้ง ใช้ลิงก์หรือ SKILL.md แทน",
+      };
+    }
+
+    if (looksLikeMarkdown(source)) {
+      const name = nameFromMarkdown(source);
+      const installed = name
+        ? (await this.deps.manager.installed()).some((item) => item.name === name && item.kind === "skill")
+        : false;
+      return {
+        ok: Boolean(name),
+        installable: Boolean(name) && !installed,
+        source: name ? "markdown" : "unsupported",
+        kind: name ? "skill" : "unknown",
+        name,
+        version: null,
+        description: descriptionFromMarkdown(source),
+        detail: !name
+          ? "อ่านชื่อสกิลไม่ได้ — ใส่ name: ใน frontmatter หรือขึ้นต้นด้วย # ชื่อสกิล"
+          : installed
+            ? "มีสกิลชื่อนี้อยู่แล้ว — ถอนก่อนจึงจะติดตั้งซ้ำได้"
+            : "ตรวจแล้ว: เนื้อหา SKILL.md พร้อมติดตั้ง (ไม่ต้องต่อเน็ต)",
+        alreadyInstalled: installed,
+      };
+    }
+
+    if (NAME_PATTERN.test(source)) {
+      try {
+        const entry = await this.deps.manager.hub.find(source);
+        const installed = (await this.deps.manager.installed()).some(
+          (item) => item.name === entry.name && item.kind === entry.kind,
+        );
+        return {
+          ok: true,
+          installable: !installed,
+          source: "registry",
+          kind: entry.kind,
+          name: entry.name,
+          version: entry.version ?? null,
+          description: entry.description ?? "",
+          detail: installed
+            ? "ติดตั้งอยู่แล้ว — ถอนก่อนจึงจะติดตั้งซ้ำได้"
+            : `พบใน registry: ${KIND_LABEL[entry.kind]}`,
+          alreadyInstalled: installed,
+        };
+      } catch (error) {
+        return { ...empty, source: "registry", name: source, detail: (error as Error).message };
+      }
+    }
+
+    return {
+      ...empty,
+      detail:
+        "ยังไม่รู้จักรูปแบบนี้ — รองรับลิงก์ ClawHub, ชื่อใน registry และเนื้อหา SKILL.md",
+    };
+  }
+
+  /** Queues an install for operator approval; nothing touches the disk before that. */
+  async install(rawSource: string): Promise<{ preview: ImportPreview; request: ApprovalRequest }> {
+    const preview = await this.preview(rawSource);
+    if (!preview.ok || !preview.installable || !preview.name) {
+      throw new Error(preview.detail || "รูปแบบนี้ยังติดตั้งไม่ได้");
+    }
+    const approvals = this.deps.approvals;
+    if (!approvals) throw new Error("ระบบอนุมัติไม่พร้อมใช้งาน");
+    const request = approvals.request({
+      action: "install",
+      name: preview.name,
+      kind: preview.kind,
+      url: preview.source === "clawhub" ? rawSource.trim() : undefined,
+      payload: preview.source === "markdown" ? rawSource : undefined,
+      sessionId: "board:operator",
+    });
+    return { preview, request };
+  }
+
+  /** Uninstall also needs approval, because it deletes files on this machine. */
+  async remove(id: string): Promise<ApprovalRequest> {
+    const { kind, name } = parseId(id);
+    const installed = await this.deps.manager.installed();
+    const entry = installed.find(
+      (item) => item.name === name && (kind === "unknown" || item.kind === kind),
+    );
+    if (!entry) throw new Error(`ไม่พบ "${name}" ที่ติดตั้งอยู่`);
+    const approvals = this.deps.approvals;
+    if (!approvals) throw new Error("ระบบอนุมัติไม่พร้อมใช้งาน");
+    return approvals.request({
+      action: "remove",
+      name: entry.name,
+      kind: entry.kind,
+      sessionId: "board:operator",
+    });
+  }
+
+  /**
+   * Drops a removed capability from explicit agent allowlists so the board does
+   * not keep showing a grant that can never load. "All installed" stays as is.
+   */
+  async pruneGrants(name: string): Promise<void> {
+    const agents = await this.deps.agents.list();
+    for (const agent of agents) {
+      for (const field of ["skills", "plugins", "mcp"] as const) {
+        const selection = agent[field];
+        if (Array.isArray(selection) && selection.includes(name)) {
+          await this.deps.agents.update(agent.id, {
+            [field]: selection.filter((item) => item !== name),
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * Grants or revokes one capability for one agent. Other agents are untouched:
+   * "all installed" becomes an explicit list of everything else.
+   */
+  async assign(id: string, agentId: string, granted: boolean): Promise<string> {
+    const { kind, name } = parseId(id);
+    const installed = await this.deps.manager.installed();
+    const entry = installed.find(
+      (item) => item.name === name && (kind === "unknown" || item.kind === kind),
+    );
+    if (!entry) throw new Error(`ไม่พบ "${name}" ที่ติดตั้งอยู่`);
+    const agent = await this.deps.agents.get(agentId);
+    if (!agent) throw new Error("ไม่พบ agent นี้");
+    const field = entry.kind === "skill" ? "skills" : entry.kind === "plugin" ? "plugins" : "mcp";
+    const grant = this.grantName(entry);
+    const current = agent[field] as string[] | null;
+
+    let next: string[];
+    if (granted) {
+      if (current === null) return `${agent.name} ใช้ ${entry.name} อยู่แล้ว`;
+      next = [...new Set([...current, grant])];
+    } else if (current === null) {
+      const siblings = installed
+        .filter((item) => item.kind === entry.kind)
+        .map((item) => this.grantName(item))
+        .filter((item) => item !== grant);
+      next = [...new Set(siblings)];
+    } else {
+      next = current.filter((item) => item !== grant);
+    }
+
+    await this.deps.agents.update(agentId, { [field]: next });
+    return granted
+      ? `ให้ ${agent.name} ใช้ ${entry.name} แล้ว`
+      : `ถอน ${entry.name} ออกจาก ${agent.name} แล้ว`;
+  }
+
+  /** Enables or disables a capability for every agent at once. */
+  async toggle(id: string, enabled: boolean): Promise<string> {
+    const { name } = parseId(id);
+    const installed = await this.deps.manager.installed();
+    const entry = installed.find((item) => item.name === name);
+    if (!entry) throw new Error(`ไม่พบ "${name}" ที่ติดตั้งอยู่`);
+    const grant = this.grantName(entry);
+    const manager = this.deps.manager;
+    const next = new Set(manager.disabledNames());
+    if (enabled) {
+      next.delete(grant);
+      next.delete(entry.name);
+    } else {
+      next.add(grant);
+    }
+    await manager.setDisabled([...next]);
+    return enabled ? `เปิดใช้งาน ${entry.name} แล้ว` : `ปิดใช้งาน ${entry.name} แล้ว`;
+  }
+
+  /**
+   * Checks a capability against the running system. A pass here is what turns
+   * INSTALLED into READY, and it is only recorded when the check really ran.
+   */
+  async test(id: string, agentId?: string): Promise<TestResult> {
+    await this.loadState();
+    const { kind, name } = parseId(id);
+    const installed = await this.deps.manager.installed();
+    const entry = installed.find(
+      (item) => item.name === name && (kind === "unknown" || item.kind === kind),
+    );
+    if (!entry) {
+      return { ok: false, status: "ERROR", message: `ไม่พบ "${name}" ที่ติดตั้งอยู่` };
+    }
+    const manager = this.deps.manager;
+    const grant = this.grantName(entry);
+    if (!manager.enabled(grant) && !manager.enabled(entry.name)) {
+      return { ok: false, status: "DISABLED", message: "ปิดใช้งานอยู่ — เปิดก่อนแล้วทดสอบอีกครั้ง" };
+    }
+    const agent = agentId ? await this.deps.agents.get(agentId) : null;
+    if (agentId && !agent) {
+      return { ok: false, status: "ERROR", message: "ไม่พบ agent นี้" };
+    }
+
+    const fail = (message: string, status: CapabilityStatus = "ERROR"): TestResult => ({
+      ok: false,
+      status,
+      message,
+    });
+
+    if (entry.kind === "skill") {
+      const skill = manager.skillList.find(
+        (item) => path.basename(item.dir) === entry.name || item.name === entry.name,
+      );
+      if (!skill) return fail("อ่าน SKILL.md ไม่ได้ หรือเนื้อหาว่าง");
+      if (agent && agent.skills !== null && !agent.skills.includes(skill.name)) {
+        return fail(`${agent.name} ยังไม่ได้รับสกิลนี้ — กดปุ่ม agent เพื่อมอบหมายก่อน`);
+      }
+      const prompt = manager
+        .promptSections(agent ? { skills: agent.skills, plugins: agent.plugins } : null)
+        .join("\n");
+      if (agent && !prompt.includes(`## Skill: ${skill.name}`)) {
+        return fail(`สกิลยังไม่ถูกใส่ใน prompt ของ ${agent.name}`);
+      }
+      const evidence = agent
+        ? `โหลดแล้ว (${skill.body.length} ตัวอักษร) และอยู่ใน prompt ของ ${agent.name}`
+        : `โหลดแล้ว (${skill.body.length} ตัวอักษร) — agent ทุกตัวที่ได้รับสิทธิ์จะอ่านสกิลนี้`;
+      this.verified[`${entry.kind}:${entry.name}`] = new Date().toISOString();
+      await this.saveState();
+      return { ok: true, status: "READY", message: evidence };
+    }
+
+    if (entry.kind === "plugin") {
+      const tools = this.toolsOf(entry);
+      if (tools.length === 0) {
+        const issue = manager
+          .diagnostics()
+          .find((item) => item.name === entry.name || item.name === grant);
+        return fail(issue?.reason ?? "ปลั๊กอินไม่ส่งเครื่องมือออกมา");
+      }
+      if (agent) {
+        if (agent.plugins !== null && !agent.plugins.includes(grant)) {
+          return fail(`${agent.name} ยังไม่ได้รับปลั๊กอินนี้ — กดปุ่ม agent เพื่อมอบหมายก่อน`);
+        }
+        const blocked = new Set(agent.denyTools);
+        const usable = tools.filter((tool) => !blocked.has(tool));
+        if (usable.length === 0) {
+          return fail(`${agent.name} ปิดเครื่องมือของปลั๊กอินนี้ไว้ทั้งหมด (denyTools)`);
+        }
+      }
+      const registered = new Set(this.deps.tools());
+      const missing = tools.filter((tool) => !registered.has(tool));
+      if (missing.length > 0) {
+        return fail(`เครื่องมือยังไม่ถูกโหลดเข้าระบบ: ${missing.join(", ")}`);
+      }
+      this.verified[`${entry.kind}:${entry.name}`] = new Date().toISOString();
+      await this.saveState();
+      return {
+        ok: true,
+        status: "READY",
+        message: `พร้อมใช้ ${tools.length} เครื่องมือ: ${tools.join(", ")}${agent ? ` · ${agent.name} เรียกได้` : ""}`,
+      };
+    }
+
+    if (entry.kind === "mcp") {
+      if (!manager.summary().mcp.includes(entry.name)) {
+        return fail("เซิร์ฟเวอร์ MCP ยังไม่ทำงาน — ตรวจ command/args/env ใน extensions/mcp.json", "NEED CONFIG");
+      }
+      const tools = this.toolsOf(entry);
+      if (tools.length === 0) return fail("เซิร์ฟเวอร์ MCP ต่อได้แต่ไม่ส่งเครื่องมือออกมา");
+      if (agent && agent.mcp !== null && !agent.mcp.includes(entry.name)) {
+        return fail(`${agent.name} ยังไม่ได้รับ MCP นี้`);
+      }
+      this.verified[`${entry.kind}:${entry.name}`] = new Date().toISOString();
+      await this.saveState();
+      return { ok: true, status: "READY", message: `พร้อมใช้ ${tools.length} เครื่องมือผ่าน MCP` };
+    }
+
+    return fail("ประเภทนี้ยังทดสอบไม่ได้");
+  }
+}

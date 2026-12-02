@@ -1,3 +1,4 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Config } from "../config.js";
 import type { Logger } from "../log.js";
@@ -34,6 +35,10 @@ export class ExtensionManager {
   private pluginDiagnostics: ExtensionDiagnostic[] = [];
   private toolDiagnostics: ExtensionDiagnostic[] = [];
   private readonly allowOverride: boolean;
+  /** Operator-switched-off capabilities, by name; persisted under dataDir. */
+  private disabled = new Set<string>();
+  private disabledLoaded = false;
+  private readonly stateFile: string;
 
   readonly hub: HubClient;
   readonly dir: string;
@@ -45,6 +50,7 @@ export class ExtensionManager {
     this.dir = config.extensionsDir;
     this.hub = new HubClient(config.clawhubUrl, config.extensionsDir, log);
     this.allowOverride = config.allowToolOverride;
+    this.stateFile = path.join(config.dataDir, "extensions-state.json");
   }
 
   get skillList(): Skill[] {
@@ -56,6 +62,7 @@ export class ExtensionManager {
   }
 
   async init(): Promise<void> {
+    await this.loadDisabled();
     this.skills = await loadSkills(path.join(this.dir, "skills"));
     const loaded = await loadPlugins(path.join(this.dir, "plugins"), this.log);
     this.plugins = loaded.plugins;
@@ -70,14 +77,68 @@ export class ExtensionManager {
     );
   }
 
+  private async loadDisabled(): Promise<void> {
+    if (this.disabledLoaded) return;
+    this.disabledLoaded = true;
+    try {
+      const parsed = JSON.parse(await readFile(this.stateFile, "utf8")) as { disabled?: unknown };
+      if (Array.isArray(parsed.disabled)) {
+        this.disabled = new Set(parsed.disabled.filter((item): item is string => typeof item === "string"));
+      }
+    } catch {
+      this.disabled = new Set();
+    }
+  }
+
+  /** True unless the operator switched this capability off on the board. */
+  enabled(name: string): boolean {
+    return !this.disabled.has(name);
+  }
+
+  disabledNames(): string[] {
+    return [...this.disabled];
+  }
+
+  /** Switches capabilities off or on, persists the choice and re-registers tools. */
+  async setDisabled(names: string[]): Promise<void> {
+    this.disabledLoaded = true;
+    this.disabled = new Set(
+      names.filter((name) => typeof name === "string" && name.trim()).map((name) => name.trim()),
+    );
+    try {
+      await mkdir(path.dirname(this.stateFile), { recursive: true });
+      await writeFile(
+        this.stateFile,
+        `${JSON.stringify({ version: 1, disabled: [...this.disabled] }, null, 2)}\n`,
+        "utf8",
+      );
+    } catch (error) {
+      this.log.warn(`could not persist the disabled capability list: ${(error as Error).message}`);
+    }
+    this.refresh();
+  }
+
+  /** Tool names a running MCP server contributes, or [] when it is not up. */
+  mcpServerTools(name: string): string[] {
+    const runtime = this.mcp.find((entry) => entry.name === name);
+    return runtime ? runtime.tools.map((tool) => tool.name) : [];
+  }
+
+  /** Re-registers extension tools after a capability was switched on or off. */
+  refresh(): void {
+    if (this.registry) this.register(this.registry);
+  }
+
   summary(): ExtensionSummary {
     return {
-      skills: this.skills.map((skill) => skill.name),
-      plugins: this.plugins.map((plugin) => plugin.name),
-      mcp: this.mcp.map((runtime) => runtime.name),
+      skills: this.skills.filter((skill) => this.enabled(skill.name)).map((skill) => skill.name),
+      plugins: this.plugins.filter((plugin) => this.enabled(plugin.name)).map((plugin) => plugin.name),
+      mcp: this.mcp.filter((runtime) => this.enabled(runtime.name)).map((runtime) => runtime.name),
       registry: this.hub.registryUrl,
       pluginTools: Object.fromEntries(
-        this.plugins.map((plugin) => [plugin.name, plugin.tools.map((tool) => tool.name)]),
+        this.plugins
+          .filter((plugin) => this.enabled(plugin.name))
+          .map((plugin) => [plugin.name, plugin.tools.map((tool) => tool.name)]),
       ),
     };
   }
@@ -119,10 +180,11 @@ export class ExtensionManager {
   /** Skill bodies and plugin prompts, rendered into the system prompt. */
   promptSections(selection?: { skills: string[] | null; plugins: string[] | null } | null): string[] {
     const sections: string[] = [];
-    const skills =
-      selection && selection.skills !== null
-        ? this.skills.filter((skill) => selection.skills!.includes(skill.name))
-        : this.skills;
+    const skills = this.skills.filter(
+      (skill) =>
+        this.enabled(skill.name) &&
+        (!selection || selection.skills === null || selection.skills.includes(skill.name)),
+    );
     if (skills.length > 0) {
       sections.push(
         "Skills (automatically select the relevant authorized skill for each request, without waiting for the operator to name it; follow the instructions within your tool permissions):",
@@ -130,7 +192,7 @@ export class ExtensionManager {
       );
     }
     for (const plugin of this.plugins) {
-      if (!plugin.prompt) continue;
+      if (!plugin.prompt || !this.enabled(plugin.name)) continue;
       if (selection && selection.plugins !== null && !selection.plugins.includes(plugin.name)) continue;
       sections.push(`## Plugin: ${plugin.name}\n${plugin.prompt}`);
     }
@@ -139,7 +201,10 @@ export class ExtensionManager {
 
   /** Extra tools contributed by plugins and MCP servers. */
   extensionTools() {
-    return [...this.plugins.flatMap((plugin) => plugin.tools), ...this.mcp.flatMap((runtime) => runtime.tools)];
+    return [
+      ...this.plugins.filter((plugin) => this.enabled(plugin.name)).flatMap((plugin) => plugin.tools),
+      ...this.mcp.filter((runtime) => this.enabled(runtime.name)).flatMap((runtime) => runtime.tools),
+    ];
   }
 
   /**
@@ -193,14 +258,22 @@ export class ExtensionManager {
   }
 
   /** Runs an operator-approved extension change. Only the gateway calls this. */
-  async applyApproved(input: { action: ApprovalAction; name: string; url?: string }): Promise<string> {
+  async applyApproved(input: {
+    action: ApprovalAction;
+    name: string;
+    url?: string;
+    /** Pasted SKILL.md body; installs a skill without any network access. */
+    payload?: string;
+  }): Promise<string> {
     if (input.action === "reload") {
       const summary = await this.reload();
       return `รีโหลด extension แล้ว\n${this.formatSummary(summary)}`;
     }
     if (input.action === "install") {
       if (!input.name) throw new Error("install needs a name");
-      const installed = await this.hub.installByName(input.name, input.url);
+      const installed = input.payload
+        ? await this.hub.installSkillMarkdown(input.name, input.payload)
+        : await this.hub.installByName(input.name, input.url);
       const summary = await this.reload();
       return `ติดตั้ง ${installed.kind} "${installed.name}" แล้ว\n${this.formatSummary(summary)}`;
     }

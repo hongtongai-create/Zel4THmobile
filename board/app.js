@@ -62,8 +62,27 @@ const els = {
   approvalSheetClose: document.getElementById("approval-sheet-close"),
   approvalList: document.getElementById("approval-list"),
   approvalHint: document.getElementById("approval-hint"),
-  extensionList: document.getElementById("extension-list"),
   toolList: document.getElementById("tool-list"),
+  capabilityBtn: document.getElementById("capability-btn"),
+  capabilityCounter: document.getElementById("capability-counter"),
+  capabilitySheet: document.getElementById("capability-sheet"),
+  capabilityClose: document.getElementById("capability-close"),
+  capabilityTabs: document.getElementById("capability-tabs"),
+  capabilityList: document.getElementById("capability-list"),
+  capabilitySummary: document.getElementById("capability-summary"),
+  capabilitySearch: document.getElementById("capability-search"),
+  capabilityCatalog: document.getElementById("capability-catalog"),
+  capabilityDiscoverHint: document.getElementById("capability-discover-hint"),
+  capabilitySource: document.getElementById("capability-source"),
+  capabilityCheck: document.getElementById("capability-check"),
+  capabilityInstall: document.getElementById("capability-install"),
+  capabilityPreview: document.getElementById("capability-preview"),
+  capabilityError: document.getElementById("capability-error"),
+  capabilityPanels: {
+    installed: document.getElementById("capability-panel-installed"),
+    discover: document.getElementById("capability-panel-discover"),
+    import: document.getElementById("capability-panel-import"),
+  },
   targetsBtn: document.getElementById("targets-btn"),
   studioBtn: document.getElementById("studio-btn"),
   studioSheet: document.getElementById("studio-sheet"),
@@ -117,7 +136,9 @@ const state = {
   chatMeta: "no messages yet",
   activity: new Map(),
   approvals: [],
-  diagnostics: [],
+  capabilities: [],
+  capabilityTab: "installed",
+  capabilityPreview: null,
   extensionWrites: "confirm",
   reconnectTimer: null,
   pingTimer: null,
@@ -803,25 +824,222 @@ function openApprovalSheet() {
   els.approvalSheet.setAttribute("aria-hidden", "false");
 }
 
-function renderExtensions(diagnostics) {
-  state.diagnostics = Array.isArray(diagnostics) ? diagnostics : [];
-  els.extensionList.innerHTML = "";
-  const active = [
-    ...(state.extensions.skills ?? []).map(name => ({kind: "skill", name, status: "loaded", reason: "พร้อมใช้ตามสิทธิ์ Agent"})),
-    ...(state.extensions.mcp ?? []).map(name => ({kind: "mcp", name, status: "loaded", reason: "เชื่อมต่อแล้ว"})),
-  ];
-  const rows = [...active, ...state.diagnostics.filter(entry => !active.some(item => item.kind === entry.kind && item.name === entry.name))];
-  if (rows.length === 0) {
-    els.extensionList.append(el("li", "muted", "ไม่มี extension"));
+/* ---------- capability store ---------- */
+
+/** Status text comes from the gateway, never invented here. */
+const CAP_STATUS = {
+  "NOT INSTALLED": { text: "ยังไม่ติดตั้ง", tone: "off" },
+  "WAITING APPROVAL": { text: "รออนุมัติ", tone: "wait" },
+  INSTALLING: { text: "กำลังติดตั้ง", tone: "wait" },
+  "NEED CONFIG": { text: "ต้องตั้งค่า", tone: "warn" },
+  INSTALLED: { text: "ติดตั้งแล้ว", tone: "ok" },
+  READY: { text: "พร้อมใช้", tone: "ready" },
+  ERROR: { text: "ผิดพลาด", tone: "bad" },
+  DISABLED: { text: "ปิดใช้งาน", tone: "off" },
+};
+
+const CAP_ICON = { skill: "📘", plugin: "🧰", mcp: "🔌", unknown: "❓" };
+
+function renderCapabilities(list) {
+  state.capabilities = Array.isArray(list) ? list : [];
+  const installed = state.capabilities.filter((cap) => cap.status !== "WAITING APPROVAL");
+  const ready = installed.filter((cap) => cap.status === "READY");
+  const pending = state.capabilities.length - installed.length;
+  const summary = installed.length
+    ? `ติดตั้งแล้ว ${installed.length} · พร้อมใช้ ${ready.length}${pending ? ` · รออนุมัติ ${pending}` : ""}`
+    : "ยังไม่มีความสามารถที่ติดตั้ง";
+  if (els.capabilityCounter) els.capabilityCounter.textContent = summary;
+  if (els.capabilitySummary) els.capabilitySummary.textContent = summary;
+  if (els.capabilitySheet?.classList.contains("open")) renderCapabilityList();
+}
+
+function agentAvatar(agent) {
+  const node = el("span", "cap-agent-avatar");
+  const character = (state.office.characters ?? []).find((entry) => entry.id === agent.sprite);
+  if (character) {
+    node.classList.add("sprite");
+    node.style.backgroundImage = `url("${character.image}")`;
+  } else {
+    node.textContent = agent.emoji || "🤖";
+  }
+  return node;
+}
+
+function renderCapabilityList() {
+  if (!els.capabilityList) return;
+  els.capabilityList.innerHTML = "";
+  if (state.capabilities.length === 0) {
+    els.capabilityList.append(
+      el("p", "muted", "ยังไม่มีอะไรติดตั้ง — ไปที่แท็บ “นำเข้า” เพื่อเพิ่มความสามารถให้ agent"),
+    );
     return;
   }
-  for (const entry of rows) {
-    const li = el("li", `ext ${entry.status}`);
-    li.append(el("span", "ext-name", `${entry.kind}: ${entry.name}`));
-    li.append(el("span", "ext-reason", entry.reason));
-    li.title = entry.reason;
-    els.extensionList.append(li);
+  for (const cap of state.capabilities) els.capabilityList.append(capabilityCard(cap));
+}
+
+function capabilityCard(cap) {
+  const card = el("div", "cap-card");
+  card.dataset.id = cap.id;
+
+  const head = el("div", "cap-head");
+  head.append(el("span", "cap-icon", CAP_ICON[cap.kind] ?? CAP_ICON.unknown));
+  const title = el("div", "cap-title");
+  title.append(el("strong", null, cap.name));
+  title.append(el("span", "cap-kind", cap.kindLabel));
+  head.append(title);
+  const status = CAP_STATUS[cap.status] ?? CAP_STATUS.INSTALLED;
+  head.append(el("span", `cap-chip ${status.tone}`, status.text));
+  card.append(head);
+
+  if (cap.description) card.append(el("p", "cap-desc", cap.description));
+  const meta = [
+    cap.version ? `v${cap.version}` : "",
+    cap.tools?.length ? `tools: ${cap.tools.join(", ")}` : "",
+  ].filter(Boolean);
+  if (meta.length > 0) card.append(el("p", "hint", meta.join(" · ")));
+  if (cap.detail) card.append(el("p", "hint cap-detail", cap.detail));
+
+  if (cap.agents?.length) {
+    const row = el("div", "cap-agents");
+    row.append(el("span", "cap-agents-label", "agent ที่ใช้ได้: กดรูปเพื่อเปิด/ปิด"));
+    for (const agent of cap.agents) {
+      const button = el("button", `cap-agent ${agent.granted ? "on" : ""}`);
+      button.type = "button";
+      button.title = agent.granted ? `ถอนสิทธิ์จาก ${agent.name}` : `ให้ ${agent.name} ใช้`;
+      button.append(agentAvatar(agent), el("span", "cap-agent-name", agent.name));
+      button.addEventListener("click", () => {
+        button.disabled = true;
+        send({ type: "extensions.assign", id: cap.id, agentId: agent.id, granted: !agent.granted });
+      });
+      row.append(button);
+    }
+    card.append(row);
   }
+
+  if (cap.status !== "WAITING APPROVAL") {
+    const actions = el("div", "cap-actions");
+    const test = el("button", "ghost", "ทดสอบ");
+    test.type = "button";
+    test.addEventListener("click", () => {
+      test.disabled = true;
+      test.textContent = "กำลังทดสอบ…";
+      const mine = (cap.agents ?? []).find((agent) => agent.id === state.agentId && agent.granted);
+      send({ type: "extensions.test", id: cap.id, agentId: mine ? mine.id : undefined });
+    });
+    const toggle = el("button", "ghost", cap.disabled ? "เปิดใช้" : "ปิดใช้");
+    toggle.type = "button";
+    toggle.addEventListener("click", () =>
+      send({ type: "extensions.toggle", id: cap.id, enabled: cap.disabled }),
+    );
+    const remove = el("button", "ghost danger", "ถอน");
+    remove.type = "button";
+    remove.addEventListener("click", () => {
+      if (!window.confirm(`ถอน ${cap.name} ออกจากเครื่องนี้?`)) return;
+      send({ type: "extensions.remove", id: cap.id });
+    });
+    actions.append(test, toggle, remove);
+    card.append(actions);
+  }
+
+  return card;
+}
+
+function openCapabilitySheet() {
+  closeDrawer();
+  els.capabilitySheet.classList.add("open");
+  els.capabilitySheet.setAttribute("aria-hidden", "false");
+  setCapabilityTab(state.capabilityTab || "installed");
+  renderCapabilityList();
+  send({ type: "extensions.cards" });
+}
+
+function closeCapabilitySheet() {
+  els.capabilitySheet.classList.remove("open");
+  els.capabilitySheet.setAttribute("aria-hidden", "true");
+}
+
+function setCapabilityTab(tab) {
+  state.capabilityTab = tab;
+  for (const button of els.capabilityTabs?.querySelectorAll(".cap-tab") ?? []) {
+    button.classList.toggle("active", button.dataset.tab === tab);
+  }
+  for (const [name, panel] of Object.entries(els.capabilityPanels ?? {})) {
+    if (panel) panel.hidden = name !== tab;
+  }
+  if (tab === "discover") {
+    send({ type: "extensions.catalog", query: els.capabilitySearch?.value ?? "" });
+  }
+  if (tab === "installed") renderCapabilityList();
+}
+
+function renderCatalog(entries, error) {
+  if (!els.capabilityCatalog) return;
+  els.capabilityCatalog.innerHTML = "";
+  els.capabilityDiscoverHint.textContent = error
+    ? error
+    : entries.length
+      ? `${entries.length} รายการจาก registry`
+      : "ไม่พบรายการที่ตรงกับคำค้น";
+  for (const entry of entries) {
+    const card = el("div", "cap-card");
+    const head = el("div", "cap-head");
+    head.append(el("span", "cap-icon", CAP_ICON[entry.kind] ?? CAP_ICON.unknown));
+    const title = el("div", "cap-title");
+    title.append(el("strong", null, entry.name));
+    title.append(el("span", "cap-kind", entry.kind));
+    head.append(title);
+    card.append(head);
+    if (entry.description) card.append(el("p", "cap-desc", entry.description));
+    if (entry.version) card.append(el("p", "hint", `v${entry.version}`));
+    const install = el("button", entry.installed ? "ghost" : "primary", entry.installed ? "ติดตั้งแล้ว" : "ติดตั้ง");
+    install.type = "button";
+    install.disabled = entry.installed;
+    install.addEventListener("click", () => {
+      install.disabled = true;
+      install.textContent = "กำลังส่งคำขอ…";
+      send({ type: "extensions.install", source: entry.name });
+    });
+    card.append(install);
+    els.capabilityCatalog.append(card);
+  }
+}
+
+function renderPreview(preview) {
+  state.capabilityPreview = preview;
+  if (!els.capabilityPreview) return;
+  els.capabilityPreview.innerHTML = "";
+  els.capabilityInstall.disabled = !preview?.installable;
+  els.capabilityInstall.textContent = "ติดตั้ง";
+  if (!preview) return;
+  const box = el("div", "cap-preview");
+  box.append(el("strong", null, preview.name ?? "(ตรวจไม่พบชื่อ)"));
+  const kind = preview.kind && preview.kind !== "unknown" ? `ประเภท: ${preview.kind}` : "";
+  box.append(el("p", "hint", [kind, preview.version ? `v${preview.version}` : ""].filter(Boolean).join(" · ")));
+  if (preview.description) box.append(el("p", "cap-desc", preview.description));
+  box.append(el("p", "hint", preview.detail));
+  els.capabilityPreview.append(box);
+}
+
+function checkCapabilityImport() {
+  const source = els.capabilitySource?.value?.trim() ?? "";
+  els.capabilityError.textContent = "";
+  renderPreview(null);
+  if (!source) {
+    els.capabilityError.textContent = "วางลิงก์หรือ SKILL.md ก่อน";
+    return;
+  }
+  els.capabilityCheck.disabled = true;
+  els.capabilityCheck.textContent = "กำลังตรวจสอบ…";
+  send({ type: "extensions.preview", source });
+}
+
+function installCapabilityImport() {
+  const source = els.capabilitySource?.value?.trim() ?? "";
+  if (!source) return;
+  els.capabilityError.textContent = "";
+  els.capabilityInstall.disabled = true;
+  els.capabilityInstall.textContent = "กำลังส่งคำขอ…";
+  send({ type: "extensions.install", source });
 }
 
 /* ---------- office ---------- */
@@ -2175,7 +2393,7 @@ function applyAgentState(frame) {
   if (Array.isArray(frame.agents)) state.agents = frame.agents;
   if ("scene" in frame) state.scene = frame.scene ?? null;
   if (frame.office && Array.isArray(frame.office.scenes)) state.office = frame.office;
-  if (frame.extensions) { state.extensions = frame.extensions; renderExtensions(state.diagnostics); }
+  if (frame.extensions) state.extensions = frame.extensions;
 
   // A machine was added or removed: refresh the open agent sheet's tool list.
   const toolsSig = JSON.stringify(Object.entries(state.extensions.pluginTools ?? {}));
@@ -2205,7 +2423,7 @@ function handleFrame(frame) {
       if (frame.ui) state.ui = frame.ui;
       applyUi();
       state.extensionWrites = frame.extensionWrites ?? state.extensionWrites;
-      renderExtensions(frame.diagnostics ?? []);
+      renderCapabilities(frame.capabilities ?? []);
       renderApprovals(frame.approvals ?? []);
       renderModels(frame.models ?? [], frame.defaultModel ?? null);
 
@@ -2238,19 +2456,52 @@ function handleFrame(frame) {
 
     case "approvals.state":
       state.extensionWrites = frame.writes ?? state.extensionWrites;
-      renderExtensions(frame.diagnostics ?? []);
       renderApprovals(frame.requests ?? []);
       break;
 
-    case "extension.install.queued":
-      document.getElementById("extension-install-status").textContent = "รออนุมัติ";
+    case "capabilities.state":
+      renderCapabilities(frame.capabilities ?? []);
+      break;
+
+    case "extensions.catalog":
+      renderCatalog(frame.entries ?? [], frame.error ?? null);
+      break;
+
+    case "extensions.preview":
+      els.capabilityCheck.disabled = false;
+      els.capabilityCheck.textContent = "ตรวจสอบ";
+      state.capabilityPreview = frame.preview ?? null;
+      renderPreview(frame.preview ?? null);
+      break;
+
+    case "extensions.install.queued":
+      els.capabilityError.textContent = "";
+      els.capabilityCheck.disabled = false;
+      els.capabilityCheck.textContent = "ตรวจสอบ";
+      els.capabilityInstall.disabled = false;
+      els.capabilityInstall.textContent = "ติดตั้ง";
+      setCapabilityTab("installed");
+      toast("ส่งคำขอแล้ว — อนุมัติในหน้าต่าง “รออนุมัติ” เพื่อติดตั้งจริง");
       openApprovalSheet();
       break;
 
+    case "extensions.result":
+      toast(frame.message ?? "บันทึกแล้ว");
+      if (Array.isArray(frame.tools)) {
+        state.tools = frame.tools;
+        els.toolList.textContent = `tools: ${state.tools.join(", ") || "none"}`;
+      }
+      break;
+
+    case "extensions.test":
+      toast(`${frame.ok ? "ทดสอบผ่าน" : "ทดสอบไม่ผ่าน"}: ${frame.message ?? ""}`);
+      send({ type: "extensions.cards" });
+      break;
+
     case "approval.result":
-      document.getElementById("extension-install-status").textContent = frame.message ?? (frame.ok ? "ติดตั้งแล้ว" : "ไม่สำเร็จ");
       toast(frame.message ?? (frame.ok ? "อนุมัติแล้ว" : "ไม่สำเร็จ"));
       send({ type: "approvals.list" });
+      send({ type: "extensions.cards" });
       if (frame.ok) send({ type: "agents.list" });
       break;
 
@@ -2357,7 +2608,13 @@ function handleFrame(frame) {
       break;
 
     case "error":
-      if (document.getElementById("extension-install-status").textContent === "กำลังส่งคำขอ") document.getElementById("extension-install-status").textContent = frame.message ?? "ไม่สำเร็จ";
+      if (els.capabilitySheet?.classList.contains("open")) {
+        els.capabilityError.textContent = frame.message ?? "ไม่สำเร็จ";
+        els.capabilityCheck.disabled = false;
+        els.capabilityCheck.textContent = "ตรวจสอบ";
+        els.capabilityInstall.disabled = true;
+        els.capabilityInstall.textContent = "ติดตั้ง";
+      }
       if (els.agentSheet.classList.contains("open")) els.agentError.textContent = frame.message ?? "gateway error";
       else if (els.targetsSheet.classList.contains("open")) els.targetError.textContent = frame.message ?? "gateway error";
       else {
@@ -2499,16 +2756,21 @@ els.viewToggle.addEventListener("click", () => setView(state.view === "office" ?
 els.newAgent.addEventListener("click", () => openAgentSheet(null));
 els.addAgent.addEventListener("click", () => openAgentSheet(null));
 els.agentSave.addEventListener("click", saveAgent);
-document.getElementById("extension-install-form").addEventListener("submit", event => {
-  event.preventDefault();
-  const source = document.getElementById("extension-source").value.trim();
-  if (!source) return;
-  const status = document.getElementById("extension-install-status");
-  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
-    status.textContent = "ยังไม่เชื่อมต่อ Gateway"; return;
-  }
-  status.textContent = "กำลังส่งคำขอ";
-  send({type: "extension.install.request", source});
+els.capabilityBtn?.addEventListener("click", openCapabilitySheet);
+els.capabilityClose?.addEventListener("click", closeCapabilitySheet);
+els.capabilityTabs?.addEventListener("click", (event) => {
+  const button = event.target.closest(".cap-tab");
+  if (button) setCapabilityTab(button.dataset.tab);
+});
+els.capabilityCheck?.addEventListener("click", checkCapabilityImport);
+els.capabilityInstall?.addEventListener("click", installCapabilityImport);
+let catalogTimer = null;
+els.capabilitySearch?.addEventListener("input", () => {
+  clearTimeout(catalogTimer);
+  catalogTimer = setTimeout(
+    () => send({ type: "extensions.catalog", query: els.capabilitySearch.value }),
+    250,
+  );
 });
 els.approvalsBtn.addEventListener("click", openApprovalSheet);
 els.approvalSheetClose.addEventListener("click", closeApprovalSheet);
@@ -2555,6 +2817,7 @@ document.addEventListener("keydown", (event) => {
   closeAgentSheet();
   closeApprovalSheet();
   closeTargetsSheet();
+  closeCapabilitySheet();
 });
 
 /* ---------- app lifecycle ---------- */

@@ -67,13 +67,9 @@
         <div class="section-title">Sessions</div>
         <ul class="sessions" id="session-list"></ul>
 
-        <div class="section-title">Extensions</div>
-        <ul class="ext-list" id="extension-list"></ul>
-        <form id="extension-install-form">
-          <input id="extension-source" type="text" placeholder="ชื่อ Extension หรือ ClawHub URL" aria-label="ชื่อ Extension หรือ ClawHub URL" required>
-          <button class="primary wide" type="submit">＋ ติดตั้ง Extension</button>
-          <p class="hint" id="extension-install-status" aria-live="polite"></p>
-        </form>
+        <div class="section-title">ความสามารถของ agent</div>
+        <p class="hint" id="capability-counter">—</p>
+        <button class="primary wide" id="capability-btn" type="button">🧩 ร้านความสามารถ</button>
 
         <button class="ghost wide" id="studio-btn" type="button">🎨 ฉาก / ตัวละคร / ธีม</button>
 
@@ -241,6 +237,45 @@
           <button class="ghost danger" id="agent-delete" type="button">ลบ agent</button>
         </div>
         <p class="error" id="agent-error"></p>
+      </div>
+    </div>
+
+    <div class="sheet capability-sheet" id="capability-sheet" aria-label="Capability store" aria-hidden="true">
+      <div class="sheet-head">
+        <span>🧩 ร้านความสามารถ</span>
+        <button class="icon-btn" id="capability-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="cap-tabs" id="capability-tabs" role="tablist">
+          <button class="cap-tab active" type="button" data-tab="installed">ติดตั้งแล้ว</button>
+          <button class="cap-tab" type="button" data-tab="discover">ค้นหา</button>
+          <button class="cap-tab" type="button" data-tab="import">นำเข้า</button>
+        </div>
+
+        <div class="cap-panel" id="capability-panel-installed">
+          <p class="hint" id="capability-summary"></p>
+          <div id="capability-list"></div>
+        </div>
+
+        <div class="cap-panel" id="capability-panel-discover" hidden>
+          <input id="capability-search" type="search" placeholder="ค้นหาความสามารถ…" aria-label="ค้นหาความสามารถ" autocomplete="off" />
+          <p class="hint" id="capability-discover-hint"></p>
+          <div id="capability-catalog"></div>
+        </div>
+
+        <div class="cap-panel" id="capability-panel-import" hidden>
+          <p class="hint">
+            วางลิงก์ ClawHub, ชื่อใน registry หรือเนื้อหา SKILL.md — ระบบตรวจประเภทให้เอง
+            แล้วให้คุณอนุมัติก่อนติดตั้ง
+          </p>
+          <textarea id="capability-source" rows="7" placeholder="https://clawhub.ai/owner/skills/name&#10;หรือวางเนื้อหา SKILL.md ที่นี่" aria-label="แหล่งที่มาของความสามารถ"></textarea>
+          <div class="sheet-actions">
+            <button class="primary" id="capability-check" type="button">ตรวจสอบ</button>
+            <button class="ghost" id="capability-install" type="button" disabled>ติดตั้ง</button>
+          </div>
+          <div id="capability-preview"></div>
+          <p class="error" id="capability-error"></p>
+        </div>
       </div>
     </div>
 

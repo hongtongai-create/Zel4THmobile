@@ -163,6 +163,38 @@ export class HubClient {
     return this.install(entry);
   }
 
+  /**
+   * Installs a skill from SKILL.md text the operator pasted into the board.
+   * No network is involved, and an existing skill folder is never overwritten.
+   */
+  async installSkillMarkdown(name: string, markdown: string): Promise<InstalledEntry> {
+    assertName(name);
+    if (typeof markdown !== "string" || !markdown.trim()) throw new Error("SKILL.md is empty");
+    if (Buffer.byteLength(markdown, "utf8") > MAX_FILE_BYTES) {
+      throw new Error("SKILL.md is larger than 512 KB");
+    }
+    const destination = path.join(this.extensionsDir, "skills", name);
+    let taken = false;
+    try {
+      await readdir(destination);
+      taken = true;
+    } catch {
+      taken = false;
+    }
+    if (taken) throw new Error(`skill "${name}" already exists — remove it first`);
+
+    await this.writeFile(path.join(destination, "SKILL.md"), markdown);
+    const installed: InstalledEntry = {
+      name,
+      kind: "skill",
+      version: null,
+      description: markdownDescription(markdown),
+    };
+    await this.recordManifest(installed);
+    this.log.info(`installed skill "${name}" from pasted SKILL.md`);
+    return installed;
+  }
+
   async remove(name: string): Promise<ExtensionKind> {
     assertName(name);
     const removed: ExtensionKind[] = [];
@@ -309,6 +341,16 @@ export class HubClient {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, contents, "utf8");
   }
+}
+
+function markdownDescription(markdown: string): string | null {
+  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(markdown);
+  if (frontmatter) {
+    const line = /^description:\s*(.+)$/m.exec(frontmatter[1] ?? "");
+    if (line?.[1]) return line[1].trim().replace(/^["']|["']$/g, "").slice(0, 400);
+  }
+  const heading = /^#\s+(.+)$/m.exec(markdown);
+  return heading?.[1]?.trim().slice(0, 400) ?? null;
 }
 
 export function describeEntry(entry: HubEntry): string {
