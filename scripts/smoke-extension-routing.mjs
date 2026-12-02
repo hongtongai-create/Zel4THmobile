@@ -29,10 +29,12 @@ try {
   // A target created from the board is named t100_..., so identity has to come
   // from what the machine reports about itself, not from the plugin name.
   const probe = (list) => () => new Set(list);
-  assert.equal(isLocalTarget({prefix:"t100_126_244_52", host:"100.126.244.52", user}, {}, probe(["100.126.244.52"])), true);
-  assert.equal(isLocalTarget({prefix:"t100_126_244_52", host:"100.126.244.52", user}, {}, probe(["192.168.1.5"])), false);
-  assert.equal(isLocalTarget({prefix:"t100_126_244_52", host:"100.126.244.52", user:"someone-else"}, {}, probe(["100.126.244.52"])), false);
-  assert.equal(isLocalTarget({prefix:"mac", host:"100.126.244.52"}, {}, () => { throw new Error("no address tool"); }), false);
+  // TEST-NET addresses, so the check reads the stub even when this script runs on
+  // the device that really owns the board's own address.
+  assert.equal(isLocalTarget({prefix:"t100_192_0_2_10", host:"192.0.2.10", user}, {}, probe(["192.0.2.10"])), true);
+  assert.equal(isLocalTarget({prefix:"t100_192_0_2_10", host:"192.0.2.10", user}, {}, probe(["192.168.1.5"])), false);
+  assert.equal(isLocalTarget({prefix:"t100_192_0_2_10", host:"192.0.2.10", user:"someone-else"}, {}, probe(["192.0.2.10"])), false);
+  assert.equal(isLocalTarget({prefix:"mac", host:"192.0.2.10"}, {}, () => { throw new Error("no address tool"); }), false);
   console.log("PASS local identity uses the machine's own addresses, and unproven hosts still go over SSH");
   const local = createRemoteShellTools({toolPrefix:"vivo", host:"127.0.0.1", user});
   assert.match(local[0].description, /local gateway shell \(no SSH\)/);
