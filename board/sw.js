@@ -1,5 +1,5 @@
 /* Zel4THmobile board service worker: offline app shell + stale-while-revalidate assets. */
-const CACHE = "Zel4THmobile-shell-v23";
+const CACHE = "Zel4THmobile-shell-v24";
 const SHELL = [
   "/",
   "/styles.css",

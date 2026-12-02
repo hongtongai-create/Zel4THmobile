@@ -44,6 +44,34 @@ try {
   assert.match(await local[0].handler({command:"reboot"}), /ปฏิเสธ/);
   const remote = createRemoteShellTools({toolPrefix:"mac", host:"192.0.2.123"});
   assert.match(remote[0].description, /SSH to/);
+  // A machine configured by address must still reach its own key: a ~/.ssh/config
+  // Host block written for the name does not match an IP, so the login is refused.
+  const fakeBin = path.join(temp, "bin");
+  await mkdir(fakeBin, {recursive:true});
+  await writeFile(path.join(fakeBin, "ssh"), "#!/bin/sh\nprintf '%s\\n' \"$*\"\n", {mode:0o755});
+  const priorPath = process.env.PATH;
+  process.env.PATH = `${fakeBin}:${priorPath}`;
+  try {
+    const keyed = createRemoteShellTools({toolPrefix:"smokekey", host:"192.0.2.123", port:8022, user:"u0_a218", identityFile:"~/.ssh/demo_key"});
+    assert.match(keyed[0].description, /SSH to u0_a218@192\.0\.2\.123:8022/);
+    const keyedOut = await keyed[0].handler({command:"echo hi"});
+    assert.match(keyedOut, /-p 8022/);
+    assert.match(keyedOut, /-i \/[^ ]*demo_key/);
+    assert.match(keyedOut, /IdentitiesOnly=yes/);
+    assert.match(keyedOut, /u0_a218@192\.0\.2\.123/);
+    const aliased = createRemoteShellTools({toolPrefix:"smokealias", host:"192.0.2.123", port:8022, user:"u0_a218", hostAlias:"vivo-test"});
+    assert.match(aliased[0].description, /~\/\.ssh\/config host/);
+    const aliasOut = await aliased[0].handler({command:"echo hi"});
+    assert.match(aliasOut, /u0_a218@vivo-test/);
+    assert.doesNotMatch(aliasOut, /-p 8022/);
+    assert.doesNotMatch(aliasOut, /-i /);
+    process.env.SMOKEALIAS_HOST = "192.0.2.99";
+    assert.match(createRemoteShellTools({toolPrefix:"smokealias", host:"192.0.2.123", hostAlias:"vivo-test"})[0].description, /192\.0\.2\.99/);
+    delete process.env.SMOKEALIAS_HOST;
+    console.log("PASS SSH key from config for an address target, alias leaves port/key to ssh config, env override wins");
+  } finally {
+    process.env.PATH = priorPath;
+  }
   assert.equal(createRemoteShellTools({toolPrefix:"vivo", host:"127.0.0.1", user, tools:["read"]}).length, 1);
   process.env.ZEL4TH_LOCAL_TARGET = "vivo";
   assert.equal(isLocalTarget({prefix:"vivo",host:"192.0.2.123",user}), true);

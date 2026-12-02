@@ -47,6 +47,15 @@ function report(code, stdout, stderr) {
   return parts.join("\n");
 }
 
+/** `~` in a config value means the account running the gateway. */
+function expandHome(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return "";
+  if (text === "~") return os.homedir();
+  if (text.startsWith("~/")) return path.join(os.homedir(), text.slice(2));
+  return text;
+}
+
 /** Lowercase, no brackets, no `%iface` zone, no trailing dot. */
 function normalizeHost(value) {
   return String(value ?? "")
@@ -133,11 +142,23 @@ export function createRemoteShellTools(config) {
   const user = String(process.env[`${prefix.toUpperCase()}_USER`] || config.user || "").trim();
   if (!host) throw new Error(`plugin "${prefix}": config.host ยังว่าง`);
 
-  const target = user ? `${user}@${host}` : host;
+  // A Host block in ~/.ssh/config carries the port, account and key of a
+  // machine. Targeting that address directly (a plain IP) misses all of it and
+  // the connection is refused, so a machine may name its alias or its key file.
+  const hostAlias = envHost ? "" : String(config.hostAlias ?? "").trim();
+  const identityFile = expandHome(
+    process.env[`${prefix.toUpperCase()}_IDENTITY_FILE`] || config.identityFile || "",
+  );
+  const sshHost = hostAlias || host;
+  const target = user ? `${user}@${sshHost}` : sshHost;
   const label = String(config.label ?? host);
   const notes = String(config.notes ?? "").trim();
   const local = isLocalTarget({ prefix, host, user });
-  const transport = local ? "local gateway shell (no SSH)" : `SSH to ${target}:${port}`;
+  const transport = local
+    ? "local gateway shell (no SSH)"
+    : hostAlias
+      ? `SSH to ${target}:${port} via the ~/.ssh/config host "${hostAlias}"`
+      : `SSH to ${target}:${port}`;
   const shell = process.env.PREFIX?.includes("com.termux") ? path.join(process.env.PREFIX, "bin/sh") : "/bin/sh";
   const commandArgs = command => local ? ["-c", command] : sshArgs(command);
 
@@ -164,9 +185,7 @@ export function createRemoteShellTools(config) {
   }
 
   function sshArgs(remoteCommand) {
-    return [
-      "-p",
-      port,
+    const args = [
       "-o",
       "BatchMode=yes",
       "-o",
@@ -175,9 +194,16 @@ export function createRemoteShellTools(config) {
       "ConnectTimeout=8",
       "-o",
       "ServerAliveInterval=15",
-      target,
-      remoteCommand,
     ];
+    if (hostAlias) {
+      // The alias's Host block already pins port, account and IdentityFile;
+      // repeating them here would fight that configuration.
+    } else {
+      args.push("-p", port);
+      if (identityFile) args.push("-i", identityFile, "-o", "IdentitiesOnly=yes");
+    }
+    args.push(target, remoteCommand);
+    return args;
   }
 
   function runRemote(remoteCommand, timeoutMs) {
