@@ -1932,6 +1932,50 @@ body.voice-loop .composer {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #6ee7b7) 45%, transparent) inset;
 }
 
+/* ---------- task preview before sending ---------- */
+
+#task-preview-sheet.sheet { width: min(520px, 100%); }
+
+.task-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.task-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 64px;
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  font-size: 30px;
+  background-size: 300% 100%;
+  background-position: left center;
+  background-repeat: no-repeat;
+  overflow: hidden;
+}
+
+.task-who-text { display: grid; gap: 2px; min-width: 0; }
+.task-who-text p { margin: 0; }
+
+.task-caps {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+}
+
+.task-cap { margin: 0; font-size: 12px; color: var(--muted); word-break: break-word; }
+.task-always { margin: 10px 0 0; }
+#task-preview-text { width: 100%; box-sizing: border-box; resize: vertical; }
+
 /* ---------- capability store ---------- */
 
 #capability-sheet.sheet { width: min(560px, 100%); }

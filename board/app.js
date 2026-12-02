@@ -78,6 +78,14 @@ const els = {
   capabilityInstall: document.getElementById("capability-install"),
   capabilityPreview: document.getElementById("capability-preview"),
   capabilityError: document.getElementById("capability-error"),
+  taskPreviewSheet: document.getElementById("task-preview-sheet"),
+  taskPreviewClose: document.getElementById("task-preview-close"),
+  taskPreviewWho: document.getElementById("task-preview-who"),
+  taskPreviewCaps: document.getElementById("task-preview-caps"),
+  taskPreviewText: document.getElementById("task-preview-text"),
+  taskPreviewAlways: document.getElementById("task-preview-always"),
+  taskPreviewSend: document.getElementById("task-preview-send"),
+  taskPreviewCancel: document.getElementById("task-preview-cancel"),
   capabilityPanels: {
     installed: document.getElementById("capability-panel-installed"),
     discover: document.getElementById("capability-panel-discover"),
@@ -105,6 +113,8 @@ const SESSION_KEY = "clawgate.session";
 const TOKEN_KEY = "clawgate.token";
 const MODEL_KEY = "clawgate.model";
 const AGENT_PREFIX = "board:agent:";
+/** Ask before handing a task to an agent; "0" turns the check sheet off. */
+const PREVIEW_KEY = "zel4th.previewBeforeSend";
 /** Signature of the installed machine tools, so the agent sheet refreshes only on real changes. */
 let lastPluginToolsSig = "";
 const SCENE_FALLBACK_ASPECT = 1086 / 1448;
@@ -147,6 +157,7 @@ const state = {
   typing: null,
   toolChips: new Map(),
   installEvent: null,
+  skipPreviewOnce: false,
   stickToBottom: true,
 };
 
@@ -546,6 +557,7 @@ function submitSpeech(text) {
   voice.submitted = true;
   stopListening();
   els.input.value = text;
+  state.skipPreviewOnce = true;
   els.composer.requestSubmit();
 }
 
@@ -1040,6 +1052,82 @@ function installCapabilityImport() {
   els.capabilityInstall.disabled = true;
   els.capabilityInstall.textContent = "กำลังส่งคำขอ…";
   send({ type: "extensions.install", source });
+}
+
+/* ---------- task preview before sending ---------- */
+
+function previewEnabled() {
+  return storage.get(PREVIEW_KEY) !== "0";
+}
+
+function previewSelection(label, all, selected) {
+  if (selected === null) return `${label}: ทั้งหมด (${all.length})`;
+  const items = all.filter((name) => selected.includes(name));
+  return `${label}: ${items.length ? items.join(", ") : "ปิด"}`;
+}
+
+/**
+ * The same message the agent would receive, shown with the character that will
+ * do the work, its model and the capabilities it may actually use — so a task is
+ * checked before it costs a turn.
+ */
+function openTaskPreview(text) {
+  const agent = findAgent(state.agentId);
+  els.taskPreviewWho.innerHTML = "";
+  const avatar = el("div", "task-avatar");
+  paintPortrait(avatar, agent);
+  const who = el("div", "task-who-text");
+  who.append(el("strong", null, agent ? `${agent.emoji || "🤖"} ${agent.name}` : "แชท"));
+  who.append(
+    el(
+      "p",
+      "hint",
+      [agent?.role, `model: ${agent?.model ?? state.currentModel ?? "default"}`]
+        .filter(Boolean)
+        .join(" · "),
+    ),
+  );
+  els.taskPreviewWho.append(avatar, who);
+
+  els.taskPreviewCaps.innerHTML = "";
+  if (agent) {
+    const callable = state.tools.filter((tool) => !(agent.denyTools ?? []).includes(tool));
+    const lines = [
+      previewSelection("สกิล", state.extensions.skills ?? [], agent.skills),
+      previewSelection("ปลั๊กอิน", state.extensions.plugins ?? [], agent.plugins),
+      previewSelection("MCP", state.extensions.mcp ?? [], agent.mcp),
+      `เครื่องมือที่เรียกได้: ${callable.length} รายการ`,
+    ];
+    for (const line of lines) els.taskPreviewCaps.append(el("p", "task-cap", line));
+  } else {
+    els.taskPreviewCaps.append(el("p", "task-cap", "ไม่มี agent ผูกกับแชทนี้ — ใช้ค่าเริ่มต้นของ gateway"));
+  }
+
+  els.taskPreviewText.value = text;
+  els.taskPreviewAlways.checked = previewEnabled();
+  els.taskPreviewSheet.classList.add("open");
+  els.taskPreviewSheet.setAttribute("aria-hidden", "false");
+  els.taskPreviewText.focus();
+  els.taskPreviewText.setSelectionRange(text.length, text.length);
+}
+
+function closeTaskPreview() {
+  els.taskPreviewSheet.classList.remove("open");
+  els.taskPreviewSheet.setAttribute("aria-hidden", "true");
+}
+
+/** The one place a typed turn is actually sent. */
+function dispatchTask(text) {
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    addBubble("error", "Gateway is not connected.");
+    return;
+  }
+  addBubble("user", text);
+  send({ type: "chat.send", sessionId: state.sessionId, agentId: state.agentId ?? undefined, text });
+  els.input.value = "";
+  els.input.style.height = "auto";
+  setBusy(true);
+  showTyping();
 }
 
 /* ---------- office ---------- */
@@ -2702,12 +2790,14 @@ els.composer.addEventListener("submit", (event) => {
     addBubble("error", "Gateway is not connected.");
     return;
   }
-  addBubble("user", text);
-  send({ type: "chat.send", sessionId: state.sessionId, agentId: state.agentId ?? undefined, text });
-  els.input.value = "";
-  els.input.style.height = "auto";
-  setBusy(true);
-  showTyping();
+  // Hands-free turns skip the check sheet: voice is meant to stay untouched.
+  const skip = state.skipPreviewOnce;
+  state.skipPreviewOnce = false;
+  if (!skip && previewEnabled()) {
+    openTaskPreview(text);
+    return;
+  }
+  dispatchTask(text);
 });
 
 els.input.addEventListener("keydown", (event) => {
@@ -2764,6 +2854,24 @@ els.capabilityTabs?.addEventListener("click", (event) => {
 });
 els.capabilityCheck?.addEventListener("click", checkCapabilityImport);
 els.capabilityInstall?.addEventListener("click", installCapabilityImport);
+els.taskPreviewClose?.addEventListener("click", closeTaskPreview);
+els.taskPreviewCancel?.addEventListener("click", closeTaskPreview);
+els.taskPreviewAlways?.addEventListener("change", () => {
+  storage.set(PREVIEW_KEY, els.taskPreviewAlways.checked ? "1" : "0");
+});
+els.taskPreviewSend?.addEventListener("click", () => {
+  const text = els.taskPreviewText?.value?.trim() ?? "";
+  storage.set(PREVIEW_KEY, els.taskPreviewAlways.checked ? "1" : "0");
+  if (!text) return;
+  closeTaskPreview();
+  dispatchTask(text);
+});
+els.taskPreviewText?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    els.taskPreviewSend.click();
+  }
+});
 let catalogTimer = null;
 els.capabilitySearch?.addEventListener("input", () => {
   clearTimeout(catalogTimer);
@@ -2818,6 +2926,7 @@ document.addEventListener("keydown", (event) => {
   closeApprovalSheet();
   closeTargetsSheet();
   closeCapabilitySheet();
+  closeTaskPreview();
 });
 
 /* ---------- app lifecycle ---------- */

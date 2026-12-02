@@ -279,6 +279,30 @@
       </div>
     </div>
 
+    <div class="sheet task-sheet" id="task-preview-sheet" aria-label="Task preview" aria-hidden="true">
+      <div class="sheet-head">
+        <span>ตรวจงานก่อนส่ง</span>
+        <button class="icon-btn" id="task-preview-close" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="sheet-body">
+        <div class="task-who" id="task-preview-who"></div>
+        <div class="task-caps" id="task-preview-caps"></div>
+        <label class="field">
+          <span>งานที่จะส่ง</span>
+          <textarea id="task-preview-text" rows="5" aria-label="งานที่จะส่ง"></textarea>
+        </label>
+        <label class="check task-always">
+          <input type="checkbox" id="task-preview-always" />
+          <span>ถามก่อนส่งทุกครั้ง</span>
+        </label>
+        <div class="sheet-actions">
+          <button class="ghost" id="task-preview-cancel" type="button">ย้อนกลับ</button>
+          <button class="primary" id="task-preview-send" type="button">ส่งให้ agent</button>
+        </div>
+        <p class="hint">โหมดคุยด้วยเสียง (hands-free) ส่งทันทีโดยไม่ผ่านหน้าต่างนี้</p>
+      </div>
+    </div>
+
     <div class="sheet" id="approval-sheet" aria-label="Pending approvals" aria-hidden="true">
       <div class="sheet-head">
         <span>รออนุมัติ</span>
