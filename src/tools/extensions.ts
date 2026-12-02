@@ -32,9 +32,9 @@ export function createExtensionsTool(manager: ExtensionManager, options: Extensi
       type: "object",
       properties: {
         action: { type: "string", enum: [...ACTIONS] },
-        name: { type: "string", description: "Extension name for install/remove." },
+        name: { type: "string", description: "Extension name for install/remove, or canonical ClawHub skill URL for install." },
         query: { type: "string", description: "Search text for action=search." },
-        url: { type: "string", description: "Optional registry index URL or path for search/install." },
+        url: { type: "string", description: "Optional registry index URL or path, or canonical ClawHub skill URL for install." },
       },
       required: ["action"],
     },

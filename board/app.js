@@ -790,7 +790,9 @@ function renderApprovals(requests) {
     reject.addEventListener("click", () => send({ type: "approval.reject", id: request.id }));
     actions.append(approve, reject);
 
-    card.append(el("strong", null, approvalLabel(request)), el("p", "muted", meta), actions);
+    card.append(el("strong", null, approvalLabel(request)), el("p", "muted", meta));
+    if (request.url) card.append(el("p", "hint", request.url));
+    card.append(actions);
     els.approvalList.append(card);
   }
 }
@@ -804,11 +806,16 @@ function openApprovalSheet() {
 function renderExtensions(diagnostics) {
   state.diagnostics = Array.isArray(diagnostics) ? diagnostics : [];
   els.extensionList.innerHTML = "";
-  if (state.diagnostics.length === 0) {
+  const active = [
+    ...(state.extensions.skills ?? []).map(name => ({kind: "skill", name, status: "loaded", reason: "พร้อมใช้ตามสิทธิ์ Agent"})),
+    ...(state.extensions.mcp ?? []).map(name => ({kind: "mcp", name, status: "loaded", reason: "เชื่อมต่อแล้ว"})),
+  ];
+  const rows = [...active, ...state.diagnostics.filter(entry => !active.some(item => item.kind === entry.kind && item.name === entry.name))];
+  if (rows.length === 0) {
     els.extensionList.append(el("li", "muted", "ไม่มี extension"));
     return;
   }
-  for (const entry of state.diagnostics) {
+  for (const entry of rows) {
     const li = el("li", `ext ${entry.status}`);
     li.append(el("span", "ext-name", `${entry.kind}: ${entry.name}`));
     li.append(el("span", "ext-reason", entry.reason));
@@ -2168,7 +2175,7 @@ function applyAgentState(frame) {
   if (Array.isArray(frame.agents)) state.agents = frame.agents;
   if ("scene" in frame) state.scene = frame.scene ?? null;
   if (frame.office && Array.isArray(frame.office.scenes)) state.office = frame.office;
-  if (frame.extensions) state.extensions = frame.extensions;
+  if (frame.extensions) { state.extensions = frame.extensions; renderExtensions(state.diagnostics); }
 
   // A machine was added or removed: refresh the open agent sheet's tool list.
   const toolsSig = JSON.stringify(Object.entries(state.extensions.pluginTools ?? {}));
@@ -2235,7 +2242,13 @@ function handleFrame(frame) {
       renderApprovals(frame.requests ?? []);
       break;
 
+    case "extension.install.queued":
+      document.getElementById("extension-install-status").textContent = "รออนุมัติ";
+      openApprovalSheet();
+      break;
+
     case "approval.result":
+      document.getElementById("extension-install-status").textContent = frame.message ?? (frame.ok ? "ติดตั้งแล้ว" : "ไม่สำเร็จ");
       toast(frame.message ?? (frame.ok ? "อนุมัติแล้ว" : "ไม่สำเร็จ"));
       send({ type: "approvals.list" });
       if (frame.ok) send({ type: "agents.list" });
@@ -2344,6 +2357,7 @@ function handleFrame(frame) {
       break;
 
     case "error":
+      if (document.getElementById("extension-install-status").textContent === "กำลังส่งคำขอ") document.getElementById("extension-install-status").textContent = frame.message ?? "ไม่สำเร็จ";
       if (els.agentSheet.classList.contains("open")) els.agentError.textContent = frame.message ?? "gateway error";
       else if (els.targetsSheet.classList.contains("open")) els.targetError.textContent = frame.message ?? "gateway error";
       else {
@@ -2485,6 +2499,17 @@ els.viewToggle.addEventListener("click", () => setView(state.view === "office" ?
 els.newAgent.addEventListener("click", () => openAgentSheet(null));
 els.addAgent.addEventListener("click", () => openAgentSheet(null));
 els.agentSave.addEventListener("click", saveAgent);
+document.getElementById("extension-install-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const source = document.getElementById("extension-source").value.trim();
+  if (!source) return;
+  const status = document.getElementById("extension-install-status");
+  if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+    status.textContent = "ยังไม่เชื่อมต่อ Gateway"; return;
+  }
+  status.textContent = "กำลังส่งคำขอ";
+  send({type: "extension.install.request", source});
+});
 els.approvalsBtn.addEventListener("click", openApprovalSheet);
 els.approvalSheetClose.addEventListener("click", closeApprovalSheet);
 els.targetsBtn?.addEventListener("click", openTargetsSheet);

@@ -4,7 +4,7 @@ import type { Skill } from "./types.js";
 
 /** Guard rails so one oversized skill cannot eat the whole prompt. */
 const MAX_SKILLS = 64;
-const MAX_BODY_CHARS = 4000;
+const MAX_BODY_CHARS = 32000;
 
 function splitFrontmatter(raw: string): { meta: Record<string, string>; body: string } {
   const text = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
@@ -48,7 +48,7 @@ export async function loadSkills(dir: string): Promise<Skill[]> {
 
   const skills: Skill[] = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
     const skillDir = path.join(dir, entry.name);
     let raw: string;
     try {

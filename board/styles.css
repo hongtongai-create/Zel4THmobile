@@ -1931,3 +1931,8 @@ button.ghost.danger {
 body.voice-loop .composer {
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #6ee7b7) 45%, transparent) inset;
 }
+
+/* Extension install controls live only in the existing drawer. */
+#extension-install-form { display: grid; gap: 8px; margin: 8px 0 12px; }
+#extension-install-form input { width: 100%; min-width: 0; box-sizing: border-box; }
+#extension-install-status { overflow-wrap: anywhere; white-space: pre-wrap; }

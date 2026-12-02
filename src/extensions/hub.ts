@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseClawHubSkillLink, resolveClawHubSkill } from "./clawhub.js";
 import type { Logger } from "../log.js";
 import type { ExtensionKind, HubEntry, HubIndex, InstalledEntry, McpServerConfig } from "./types.js";
 
@@ -139,6 +140,25 @@ export class HubClient {
   }
 
   async installByName(name: string, override?: string): Promise<InstalledEntry> {
+    const link = parseClawHubSkillLink(name) ? name : override && parseClawHubSkillLink(override) ? override : null;
+    if (link) {
+      const target = parseClawHubSkillLink(link)!;
+      if (name && name !== link && name !== target.slug) throw new Error("Skill name does not match ClawHub URL");
+      const entry = await resolveClawHubSkill(link);
+      // Never overwrite a local skill (possibly from another owner) or follow a
+      // preexisting symlink at the destination. Explicit removal is separate.
+      const root = path.join(this.extensionsDir, "skills");
+      await mkdir(root, {recursive: true});
+      const destination = path.join(root, entry.name);
+      try { await mkdir(destination); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("Skill already exists: " + entry.name + "; remove it explicitly before installing another version.");
+        throw error;
+      }
+      try { return await this.install(entry); } catch (error) {
+        await rm(destination, {recursive: true, force: true});
+        throw error;
+      }
+    }
     const entry = await this.find(name, override);
     return this.install(entry);
   }
@@ -188,7 +208,7 @@ export class HubClient {
         continue;
       }
       for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
+        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
         const recorded = known.get(`${kind}:${entry.name}`);
         result.push({
           name: recorded?.name ?? entry.name,

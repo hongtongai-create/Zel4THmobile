@@ -125,8 +125,8 @@ export class ExtensionManager {
         : this.skills;
     if (skills.length > 0) {
       sections.push(
-        "Skills (instructions you have installed; follow them when relevant):",
-        ...skills.map((skill) => `## Skill: ${skill.name}\n${skill.body}`),
+        "Skills (automatically select the relevant authorized skill for each request, without waiting for the operator to name it; follow the instructions within your tool permissions):",
+        ...skills.map((skill) => `## Skill: ${skill.name}\nWhen relevant: ${skill.description}\n${skill.body}`),
       );
     }
     for (const plugin of this.plugins) {
