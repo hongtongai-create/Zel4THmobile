@@ -86,7 +86,7 @@ skill (media-handoff) → วิธีทำงาน: เลือกแหล�
 
 | เรื่อง | สภาพจริง |
 | --- | --- |
-| พิมพ์ภาษาไทย | `input text` รองรับ ASCII เท่านั้น → ต้องติดตั้ง **ADBKeyboard** แล้วตั้งเป็นคีย์บอร์ดปัจจุบัน (plugin ตั้ง `"ime": "adbkeyboard"` ไว้แล้ว) |
+| พิมพ์ภาษาไทย | `input text` รองรับ ASCII เท่านั้น → ต้องติดตั้ง **ADBKeyboard** แล้วตั้งเป็นคีย์บอร์ดปัจจุบัน (plugin ตั้ง `"ime": "adbkeyboard"` ไว้แล้ว) ถ้ายังไม่มี ปลั๊กอินจะบอกตรง ๆ ว่า "ยังพิมพ์ไม่ได้" — ไม่รายงานว่าสำเร็จ เพราะ broadcast ที่ไม่มีคนรับก็ exit 0 |
 | หน้าจอล็อก | `uiautomator` เห็นแค่ UI ของ systemui — ต้องให้คนปลดล็อกเอง (ห้ามให้ agent ใส่รหัสผ่าน) |
 | แอปที่วาดด้วย canvas/เกม | ไม่มี node ให้อ่าน → แตะได้เฉพาะจุดที่รู้พิกัด (ไม่แนะนำ) |
 | ความเร็ว | dump ใช้ ~0.5–2 วิ ต่อครั้ง; `phone_wait` polling ทุก 0.8 วิ |
@@ -124,8 +124,9 @@ phone_open  {"url":"https://m.facebook.com/"} + tap/type + phone_wait
 npm run smoke:phone
 ```
 
-รันกับ adb ปลอม (ไม่แตะมือถือจริง) 14 ข้อ: อ่าน tree, แตะตามชื่อ/index, ปฏิเสธข้อความกำกวม,
-แปลงเว้นวรรคเป็น `%s`, ส่งไทยผ่าน ADBKeyboard, `wait` เจอ/หมดเวลา, allowlist URL, keyevent, เก็บภาพ
+รันกับ adb ปลอม (ไม่แตะมือถือจริง) 21 ข้อ: อ่าน tree, แตะตามชื่อ/index, ปฏิเสธข้อความกำกวม,
+แปลงเว้นวรรคเป็น `%s`, ส่งไทยผ่าน ADBKeyboard, ปฏิเสธไทยเมื่อยังไม่มี ADBKeyboard, `wait` เจอ/หมดเวลา,
+allowlist URL, keyevent, เก็บภาพ, ls/pull/push (ตรวจไบต์ตรง)
 
 อ่านจอมือถือจริงแบบไม่แตะอะไร:
 
@@ -134,6 +135,24 @@ PHONE_SERIAL=<serial> node --input-type=module -e '
 const { tools } = await import("./extensions/plugins/phone-ui/index.mjs");
 console.log(await tools.find(t => t.name === "phone_ui").handler({}));'
 ```
+
+## สถานะที่ทดสอบกับเครื่องจริง (2026-12-02)
+
+ทดสอบกับ Samsung SM-S918B ผ่าน wireless debugging (Mac รัน gateway):
+
+| ผ่านจริง | รายละเอียด |
+| --- | --- |
+| `phone_ui` | อ่าน keyguard/AOD เป็น node จริง (systemui, 10 node) |
+| `phone_screen` | ได้ PNG จริง 18 KB ใน `data/screens/` |
+| `phone_ls` | `/sdcard/Download` 9 ไฟล์, `/sdcard/Pictures` 48 ไฟล์ |
+| `phone_pull` | 97,091 ไบต์ ตรงกับ `stat` บนเครื่อง |
+| `phone_push` | 97,091 ไบต์ กลับไปตรง, `ls` เห็นไฟล์, rescan สำเร็จ |
+| ทางปฏิเสธ | URL นอก allowlist, path นอก `/sdcard`, ไฟล์นอกโปรเจกต์, ปุ่มไม่รู้จัก, ข้อความไม่เจอ, `wait` หมดเวลา — ตอบตามจริงทุกข้อ |
+| `phone_key home` | ทำงานบนเครื่องจริง |
+
+ยังไม่ได้ทดสอบเพราะ **หน้าจอล็อกแบบมี PIN** (และห้ามให้ agent ใส่รหัส): แตะตามชื่อในแอปจริง,
+พิมพ์ ASCII ลงช่องจริง, `phone_open` + `phone_wait` บนหน้าแอปจริง, พิมพ์ไทย (เครื่องนี้ยังไม่มี ADBKeyboard)
+— ต้องให้คนปลดล็อกก่อนแล้วเรียก tool ซ้ำ
 
 ## แก้ปัญหาที่เจอบ่อย
 

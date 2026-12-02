@@ -41,6 +41,11 @@ function quote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
+/** Samsung and some Thai keyboards inject zero-width spaces into labels ("ค้นหา"),
+ * which makes a plain "ค้นหา" never match. Strip them at parse time so both the
+ * listing and the matching see the same readable text. */
+const ZERO_WIDTH = /[\u200b\u200c\u200d\u200e\u200f\ufeff]/g;
+
 function unescapeXml(value) {
   return String(value)
     .replace(/&lt;/g, "<")
@@ -136,7 +141,10 @@ function parseNodes(xml) {
     while ((attr = attrRe.exec(match[1]))) attrs[attr[1]] = unescapeXml(attr[2]);
     const bounds = parseBounds(attrs.bounds);
     if (!bounds || bounds.width < 4 || bounds.height < 4) continue;
-    const label = String(attrs.text ?? "").trim() || String(attrs["content-desc"] ?? "").trim();
+    const label = (String(attrs.text ?? "").trim() || String(attrs["content-desc"] ?? "").trim()).replace(
+      ZERO_WIDTH,
+      "",
+    );
     const id = String(attrs["resource-id"] ?? "").split("/").pop() ?? "";
     const tappable = attrs.clickable === "true" || attrs["long-clickable"] === "true";
     if (!label && !tappable) continue;
@@ -188,11 +196,28 @@ function renderTree(nodes, pkg) {
   return `package: ${pkg || "?"} · ${nodes.length} node\n${lines.join("\n")}${more}`;
 }
 
+/**
+ * Rank by how well the label matches, not just whether it contains the needle.
+ * "ค้นหา" contains-matches "ค้นหาด้วยเสียง" (voice search); tapping the voice
+ * button instead of the search field is a silent wrong action, so exact and
+ * prefix matches outrank a mere substring and only the best group is returned.
+ */
 function findCandidates(nodes, needle) {
   const wanted = needle.toLowerCase();
-  const byLabel = nodes.filter((node) => node.label && node.label.toLowerCase().includes(wanted));
-  if (byLabel.length) return byLabel;
-  return nodes.filter((node) => node.id && node.id.toLowerCase().includes(wanted));
+  const scored = [];
+  for (const node of nodes) {
+    const label = node.label.toLowerCase();
+    const id = node.id.toLowerCase();
+    let score = -1;
+    if (label === wanted) score = 3;
+    else if (label.startsWith(wanted)) score = 2;
+    else if (label.includes(wanted)) score = 1;
+    else if (id.includes(wanted)) score = 1;
+    if (score > -1) scored.push({ node, score });
+  }
+  if (!scored.length) return [];
+  const best = Math.max(...scored.map((entry) => entry.score));
+  return scored.filter((entry) => entry.score === best).map((entry) => entry.node);
 }
 
 function matchUrlHost(value) {
@@ -293,17 +318,18 @@ const tapTool = {
         .join(", ");
       return `ไม่เจอ "${text}" บนจอนี้ (package ${ui.package || "?"}). ที่มีอยู่: ${labels || "ไม่มีข้อความ"} — เรียก ${PREFIX}_ui ดูเต็ม`;
     }
+    // One best match: tap its own centre even when the widget is not flagged
+    // clickable — a text field is exactly that case, and a human taps it too.
+    if (candidates.length === 1) {
+      return tapPoint(candidates[0].bounds.cx, candidates[0].bounds.cy, describe(candidates[0]));
+    }
     const tappable = candidates.filter((node) => node.tappable && node.enabled);
-    if (tappable.length) candidates = tappable;
-    if (candidates.length > 1) {
-      const exact = candidates.filter((node) => node.label.toLowerCase() === text.toLowerCase());
-      if (exact.length === 1) candidates = exact;
-    }
-    if (candidates.length > 1) {
-      const list = candidates.slice(0, 6).map((node, i) => `${i + 1}. ${describe(node)}`).join("\n");
-      return `เจอ "${text}" หลายที่ — เลือกด้วย index (เรียก ${PREFIX}_tap ด้วย index จาก ${PREFIX}_ui):\n${list}`;
-    }
-    return tapPoint(candidates[0].bounds.cx, candidates[0].bounds.cy, describe(candidates[0]));
+    if (tappable.length === 1) return tapPoint(tappable[0].bounds.cx, tappable[0].bounds.cy, describe(tappable[0]));
+    const list = (tappable.length ? tappable : candidates)
+      .slice(0, 6)
+      .map((node, i) => `${i + 1}. ${describe(node)}`)
+      .join("\n");
+    return `เจอ "${text}" หลายที่ — เลือกด้วย index (เรียก ${PREFIX}_tap ด้วย index จาก ${PREFIX}_ui):\n${list}`;
   },
 };
 
@@ -334,12 +360,25 @@ const typeTool = {
       const typed = await adb(["shell", `input text ${quote(encoded)}`]);
       if (typed.code !== 0) return `พิมพ์ไม่สำเร็จ: ${clip(typed.stderr || typed.message, 300)}`;
     } else if (ime === "adbkeyboard") {
-      const sent = await adb(["shell", `am broadcast -a ADB_INPUT_TEXT --es msg ${quote(text)}`]);
-      if (sent.code !== 0 || /error|not found/i.test(String(sent.stderr ?? ""))) {
+      const state = await imeStatus();
+      if (!state.installed || !state.active) {
+        const what = !state.installed
+          ? "ยังไม่ได้ติดตั้ง ADBKeyboard บนเครื่องนี้"
+          : "ติดตั้ง ADBKeyboard แล้ว แต่ยังไม่ได้ตั้งเป็นคีย์บอร์ดปัจจุบัน";
         return (
-          "พิมพ์ข้อความไทยไม่สำเร็จ — ต้องติดตั้ง ADBKeyboard และตั้งเป็นคีย์บอร์ดปัจจุบัน:\n" +
-          "1) ติดตั้ง ADBKeyboard.apk 2) ตั้งค่า → ระบบ → ภาษา/คีย์บอร์ด → เลือก ADB Keyboard\n" +
-          `3) ตรวจว่า broadcast ถึง: ${clip(sent.stderr || sent.message || "ไม่มี response", 200)}`
+          `ยังพิมพ์ข้อความไทยไม่ได้ — ${what} (การ broadcast จะไม่ถึงใครและจอจะไม่เปลี่ยน)\n` +
+          "1) ติดตั้ง ADBKeyboard.apk (github.com/senzhk/ADBKeyBoard)\n" +
+          "2) ตั้งค่า → ระบบ → ภาษา/คีย์บอร์ด → คีย์บอร์ดปัจจุบัน → ADB Keyboard\n" +
+          `3) แล้วเรียก ${PREFIX}_type อีกครั้ง ตรวจผลด้วย ${PREFIX}_ui\n` +
+          "ระหว่างนี้พิมพ์ได้เฉพาะ ASCII หรือให้ผู้ใช้พิมพ์เอง"
+        );
+      }
+      const sent = await adb(["shell", `am broadcast -a ADB_INPUT_TEXT --es msg ${quote(text)}`]);
+      const out = `${sent.stdout ?? ""}${sent.stderr ?? ""}`;
+      if (sent.code !== 0 || !/broadcast completed/i.test(out) || /error|exception|not found/i.test(out)) {
+        return (
+          `พิมพ์ข้อความไทยไม่สำเร็จ — ADBKeyboard ไม่ได้รับข้อความ (exit ${sent.code}):\n` +
+          clip(out || sent.message || "ไม่มี response", 300)
         );
       }
     } else {
@@ -354,6 +393,21 @@ const typeTool = {
     return `พิมพ์แล้ว ${text.length} ตัวอักษร${args.submit ? " + Enter" : ""} — ตรวจผลด้วย ${PREFIX}_ui หรือ ${PREFIX}_wait`;
   },
 };
+
+const ADB_KEYBOARD = "com.android.adbkeyboard";
+
+/**
+ * A broadcast to an app that is not installed still exits 0 with "Broadcast
+ * completed", so asking adb is not evidence the text arrived. Check the IME
+ * first and refuse honestly instead of reporting a type that went nowhere.
+ */
+async function imeStatus() {
+  const listed = await adb(["shell", `pm list packages ${ADB_KEYBOARD}`], { timeoutMs: 12_000 });
+  const installed = String(listed.stdout ?? "").includes(ADB_KEYBOARD);
+  const current = await adb(["shell", "settings get secure default_input_method"], { timeoutMs: 12_000 });
+  const active = String(current.stdout ?? "").toLowerCase().includes("adbkeyboard");
+  return { installed, active };
+}
 
 const KEYS = {
   back: 4,

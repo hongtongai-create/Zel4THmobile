@@ -18,7 +18,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const work = mkdtempSync(path.join(os.tmpdir(), "zel4th-phone-"));
 
 const screenA = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="" resource-id="com.facebook.katana:id/root" class="android.widget.FrameLayout" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[0,0][1080,2400]"><node index="0" text="โพสต์" resource-id="com.facebook.katana:id/composer" class="android.widget.Button" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[40,2100][1040,2200]" /><node index="1" text="โพสต์เลย" resource-id="com.facebook.katana:id/post_now" class="android.widget.Button" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[40,2250][1040,2340]" /><node index="2" text="แชท" resource-id="" class="android.widget.TextView" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[900,2300][1060,2400]" /></node></hierarchy>`;
-const screenB = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="สร้างโพสต์" resource-id="com.facebook.katana:id/title" class="android.widget.TextView" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[60,300][600,380]" /><node index="1" text="กำลังโพสต์" resource-id="com.facebook.katana:id/post" class="android.widget.Button" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[800,2200][1040,2300]" /></node></hierarchy>`;
+const screenB = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="สร้าง\u200bโพสต์" resource-id="com.facebook.katana:id/title" class="android.widget.TextView" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[60,300][600,380]" /><node index="1" text="กำลังโพสต์" resource-id="com.facebook.katana:id/post" class="android.widget.Button" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[800,2200][1040,2300]" /><node index="2" text="ค้นหา" resource-id="com.facebook.katana:id/search_src_text" class="android.widget.EditText" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[100,200][700,280]" /><node index="3" text="ค้นหาด้วยเสียง" resource-id="com.facebook.katana:id/search_voice_btn" class="android.widget.ImageButton" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[720,200][1000,280]" /></node></hierarchy>`;
 
 writeFileSync(path.join(work, "a.xml"), screenA);
 writeFileSync(path.join(work, "b.xml"), screenB);
@@ -56,6 +56,19 @@ if [ "$1" = "shell" ]; then
       ;;
     "ls -lt "*)
       cat "$FAKE_LISTING"
+      exit 0
+      ;;
+    *"am broadcast"*)
+      printf '%s\\n' "$inner" >> "$log"
+      printf 'Broadcasting: Intent { act=ADB_INPUT_TEXT }\\nBroadcast completed: result=0\\n'
+      exit 0
+      ;;
+    *"pm list packages"*)
+      if [ "$FAKE_IME_MISSING" = "1" ]; then printf ''; else printf 'package:com.android.adbkeyboard\\n'; fi
+      exit 0
+      ;;
+    *default_input_method*)
+      if [ "$FAKE_IME_MISSING" = "1" ]; then printf 'com.samsung.android.honeyboard/.service.HoneyBoardService\\n'; else printf 'com.android.adbkeyboard/.AdbIME\\n'; fi
       exit 0
       ;;
   esac
@@ -110,6 +123,13 @@ assert.match(tapped, /@540,2150/);
 assert.ok(readFileSync(log, "utf8").includes("input tap 540 2150"), "tap should hit the exact centre");
 check("phone_tap prefers the exact label over a longer one");
 
+// "ค้นหา" is contained in "ค้นหาด้วยเสียง": the exact match must win, and a text
+// field is tapped at its own centre even though it is not flagged clickable.
+const field = await tool("tap").handler({ text: "ค้นหา" });
+assert.match(field, /@400,240/);
+assert.ok(readFileSync(log, "utf8").includes("input tap 400 240"), "an exact label must tap its own centre");
+check("phone_tap taps the text field, not the clickable voice button that contains its label");
+
 const typed = await tool("type").handler({ text: "hello world", submit: true });
 assert.match(typed, /พิมพ์แล้ว 11 ตัวอักษร/);
 const logAfterType = readFileSync(log, "utf8");
@@ -121,12 +141,22 @@ process.env.PHONE_IME = "adbkeyboard";
 const thai = await tool("type").handler({ text: "สวัสดี" });
 assert.match(thai, /พิมพ์แล้ว 6 ตัวอักษร/);
 assert.ok(readFileSync(log, "utf8").includes("am broadcast -a ADB_INPUT_TEXT"), "Thai must go through ADBKeyboard");
-delete process.env.PHONE_IME;
 check("phone_type sends Thai through the ADBKeyboard broadcast");
+
+// A broadcast that nobody receives still exits 0, so the tool must check the IME first.
+const broadcasts = () => (readFileSync(log, "utf8").match(/am broadcast/g) ?? []).length;
+const beforeMissing = broadcasts();
+process.env.FAKE_IME_MISSING = "1";
+const thaiMissing = await tool("type").handler({ text: "สวัสดี" });
+assert.match(thaiMissing, /ยังไม่ได้ติดตั้ง ADBKeyboard/);
+assert.equal(broadcasts(), beforeMissing, "a missing IME must not send a broadcast");
+delete process.env.FAKE_IME_MISSING;
+delete process.env.PHONE_IME;
+check("phone_type refuses Thai honestly when ADBKeyboard is absent");
 
 const waited = await tool("wait").handler({ text: "สร้างโพสต์", timeout_ms: 4000 });
 assert.match(waited, /เจอ "สร้างโพสต์"/);
-check("phone_wait proves the screen changed after the tap");
+check("phone_wait matches Thai labels that carry zero-width spaces");
 
 const missing = await tool("wait").handler({ text: "ไม่มีข้อความนี้", timeout_ms: 1200 });
 assert.match(missing, /ไม่เจอ "ไม่มีข้อความนี้"/);
