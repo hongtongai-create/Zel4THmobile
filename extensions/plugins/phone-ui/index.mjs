@@ -202,16 +202,28 @@ function renderTree(nodes, pkg) {
  * button instead of the search field is a silent wrong action, so exact and
  * prefix matches outrank a mere substring and only the best group is returned.
  */
+/** Whitespace is formatting, not content: a dialer shows "1234 5" for 12345
+ * and a Thai label may carry U+00A0. Compare a compact form as well so a
+ * wait for the typed number does not report a false miss. */
+function compact(value) {
+  return value.replace(/[\s\u00a0]+/g, "");
+}
+
 function findCandidates(nodes, needle) {
   const wanted = needle.toLowerCase();
+  const wantedCompact = compact(wanted);
   const scored = [];
   for (const node of nodes) {
     const label = node.label.toLowerCase();
     const id = node.id.toLowerCase();
+    const labelCompact = compact(label);
     let score = -1;
-    if (label === wanted) score = 3;
+    if (label === wanted) score = 4;
+    else if (wantedCompact && labelCompact === wantedCompact) score = 3;
     else if (label.startsWith(wanted)) score = 2;
+    else if (wantedCompact && labelCompact.startsWith(wantedCompact)) score = 2;
     else if (label.includes(wanted)) score = 1;
+    else if (wantedCompact && labelCompact.includes(wantedCompact)) score = 1;
     else if (id.includes(wanted)) score = 1;
     if (score > -1) scored.push({ node, score });
   }

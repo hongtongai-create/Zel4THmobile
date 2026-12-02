@@ -18,7 +18,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const work = mkdtempSync(path.join(os.tmpdir(), "zel4th-phone-"));
 
 const screenA = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="" resource-id="com.facebook.katana:id/root" class="android.widget.FrameLayout" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[0,0][1080,2400]"><node index="0" text="โพสต์" resource-id="com.facebook.katana:id/composer" class="android.widget.Button" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[40,2100][1040,2200]" /><node index="1" text="โพสต์เลย" resource-id="com.facebook.katana:id/post_now" class="android.widget.Button" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[40,2250][1040,2340]" /><node index="2" text="แชท" resource-id="" class="android.widget.TextView" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[900,2300][1060,2400]" /></node></hierarchy>`;
-const screenB = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="สร้าง\u200bโพสต์" resource-id="com.facebook.katana:id/title" class="android.widget.TextView" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[60,300][600,380]" /><node index="1" text="กำลังโพสต์" resource-id="com.facebook.katana:id/post" class="android.widget.Button" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[800,2200][1040,2300]" /><node index="2" text="ค้นหา" resource-id="com.facebook.katana:id/search_src_text" class="android.widget.EditText" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[100,200][700,280]" /><node index="3" text="ค้นหาด้วยเสียง" resource-id="com.facebook.katana:id/search_voice_btn" class="android.widget.ImageButton" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[720,200][1000,280]" /></node></hierarchy>`;
+const screenB = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation="0"><node index="0" text="สร้าง\u200bโพสต์" resource-id="com.facebook.katana:id/title" class="android.widget.TextView" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[60,300][600,380]" /><node index="1" text="กำลังโพสต์" resource-id="com.facebook.katana:id/post" class="android.widget.Button" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[800,2200][1040,2300]" /><node index="2" text="ค้นหา" resource-id="com.facebook.katana:id/search_src_text" class="android.widget.EditText" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[100,200][700,280]" /><node index="4" text="1234 5" resource-id="com.facebook.katana:id/phone_number" class="android.widget.EditText" package="com.facebook.katana" content-desc="" clickable="false" enabled="true" bounds="[100,320][700,400]" /><node index="3" text="ค้นหาด้วยเสียง" resource-id="com.facebook.katana:id/search_voice_btn" class="android.widget.ImageButton" package="com.facebook.katana" content-desc="" clickable="true" enabled="true" bounds="[720,200][1000,280]" /></node></hierarchy>`;
 
 writeFileSync(path.join(work, "a.xml"), screenA);
 writeFileSync(path.join(work, "b.xml"), screenB);
@@ -129,6 +129,11 @@ const field = await tool("tap").handler({ text: "ค้นหา" });
 assert.match(field, /@400,240/);
 assert.ok(readFileSync(log, "utf8").includes("input tap 400 240"), "an exact label must tap its own centre");
 check("phone_tap taps the text field, not the clickable voice button that contains its label");
+
+// The dialer renders 12345 as "1234 5"; a wait for what was typed must still match.
+const formatted = await tool("wait").handler({ text: "12345", timeout_ms: 1500 });
+assert.match(formatted, /เจอ "12345"/);
+check("phone_wait matches text the screen reformatted with spaces");
 
 const typed = await tool("type").handler({ text: "hello world", submit: true });
 assert.match(typed, /พิมพ์แล้ว 11 ตัวอักษร/);
