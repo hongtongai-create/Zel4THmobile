@@ -1864,60 +1864,89 @@ function selectInput(name, value, options) {
   return select;
 }
 
-function checklist(name, items, selected) {
-  const wrap = el("div", "checklist");
-  if (!items || items.length === 0) {
-    wrap.append(el("span", "muted", "ยังไม่มีของติดตั้ง"));
-    return wrap;
-  }
-  for (const item of items) {
-    const label = el("label", "check");
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.name = name;
-    box.value = item;
-    box.checked = selected == null ? true : selected.includes(item);
-    label.append(box, el("span", null, item));
-    wrap.append(label);
-  }
-  return wrap;
-}
+const PICK_META = {
+  "agent-skill": { icon: "📘", hint: "คำแนะนำที่ agent อ่านเมื่อเกี่ยวข้อง" },
+  "agent-plugin": { icon: "🧩", hint: "tool ที่เพิ่มจากปลั๊กอิน" },
+  "agent-mcp": { icon: "🔌", hint: "tool จาก MCP server" },
+};
 
 /**
- * Lets the operator choose the three real states instead of guessing what an
- * unchecked box means: every installed item, an explicit list, or none.
+ * A capability group as a card: a segmented state switch plus the items as
+ * chips. Ticking a chip switches the group to "pick" by itself, so the operator
+ * never has to reason about what an unchecked box means, and the item list stays
+ * visible instead of jumping in and out.
  */
 function selectionField(labelText, name, items, selected) {
+  const meta = PICK_META[name] ?? { icon: "⚙️", hint: "" };
   const mode = selected == null ? "all" : selected.length === 0 ? "none" : "pick";
-  const wrap = el("div", "selection");
-  const modes = el("div", "tri");
-  const list = checklist(name, items, selected);
-  list.hidden = mode !== "pick";
+
+  const card = el("div", "pick-card");
+  card.dataset.mode = mode;
+
+  const head = el("div", "pick-head");
+  const title = el("div", "pick-title");
+  title.append(el("span", "pick-icon", meta.icon), el("strong", null, labelText));
+  if (meta.hint) title.append(el("span", "pick-hint", meta.hint));
+  const summary = el("span", "pick-summary");
+  head.append(title, summary);
+
+  const seg = el("div", "seg");
+  const grid = el("div", "chip-grid");
+  const boxes = [];
+
+  const paint = () => {
+    const current = seg.querySelector("input:checked")?.value ?? "all";
+    card.dataset.mode = current;
+    if (current === "all") summary.textContent = `ทั้งหมด · ${items.length}`;
+    else if (current === "none") summary.textContent = "ปิดกลุ่มนี้";
+    else summary.textContent = `เลือก ${boxes.filter((box) => box.checked).length}/${items.length}`;
+  };
 
   for (const [value, text] of [
     ["all", "ใช้ทั้งหมด"],
     ["pick", "เลือกเอง"],
     ["none", "ไม่ใช้"],
   ]) {
-    const label = el("label", "tri-opt");
+    const label = el("label", "seg-opt");
     const radio = document.createElement("input");
     radio.type = "radio";
     radio.name = `${name}-mode`;
     radio.value = value;
     radio.checked = value === mode;
     radio.addEventListener("change", () => {
-      list.hidden = value !== "pick";
+      // The chips mirror the group state, so the card never lies about it.
+      if (value === "all") for (const box of boxes) box.checked = true;
+      if (value === "none") for (const box of boxes) box.checked = false;
+      paint();
     });
     label.append(radio, el("span", null, text));
-    modes.append(label);
+    seg.append(label);
   }
 
-  wrap.append(
-    modes,
-    el("p", "hint", "ใช้ทั้งหมด = รวมของที่ติดตั้งใหม่ภายหลัง · เลือกเอง = เฉพาะที่ติ๊ก · ไม่ใช้ = ปิดกลุ่มนี้ทั้งหมด"),
-    list,
-  );
-  return formField(labelText, wrap);
+  if (!items.length) {
+    grid.append(el("span", "pick-empty", "ยังไม่มีของติดตั้ง"));
+  } else {
+    for (const item of items) {
+      const chip = el("label", "pick-chip");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.name = name;
+      box.value = item;
+      box.checked = mode === "all" ? true : mode === "pick" ? selected.includes(item) : false;
+      box.addEventListener("change", () => {
+        const pick = seg.querySelector('input[value="pick"]');
+        if (pick && !pick.checked) pick.checked = true;
+        paint();
+      });
+      boxes.push(box);
+      chip.append(box, el("span", "chip-mark", "✓"), el("span", "chip-name", item));
+      grid.append(chip);
+    }
+  }
+
+  card.append(head, seg, grid);
+  paint();
+  return card;
 }
 
 /**
