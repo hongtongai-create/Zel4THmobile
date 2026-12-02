@@ -138,23 +138,49 @@ const { tools } = await import("./extensions/plugins/phone-ui/index.mjs");
 console.log(await tools.find(t => t.name === "phone_ui").handler({}));'
 ```
 
+## คุมเครื่องเดียวกับที่รัน gateway (vivo / Termux)
+
+ทำได้จริงและทดสอบแล้ว: adb บน Termux ต่อเข้าตัวเครื่องเองผ่าน loopback เพราะ adbd ให้สิทธิ์ `shell`
+(ไม่ใช่ uid ของแอป) จึงอ่าน `uiautomator` ได้
+
+```bash
+pkg install android-tools                      # ครั้งเดียว
+# ตั้งค่า → ตัวเลือกนักพัฒนา → การแก้ไขข้อบกพร่องผ่าน Wi-Fi (เปิด)
+# แตะ "จับคู่ด้วยรหัสการจับคู่" → ได้รหัส 6 หลัก + IP:พอร์ต (เช่น 192.168.2.51:42197)
+adb pair 127.0.0.1:42197 <รหัส6หลัก>
+adb connect 127.0.0.1:<พอร์ตที่หน้า Wi-Fi debugging แสดง>   # คนละพอร์ตกับตอน pair
+adb devices                                    # ต้องขึ้นสถานะ device
+```
+
+จากนั้นตั้ง `PHONE_SERIAL` ให้ตรงกับพอร์ตนั้น:
+
+```bash
+PHONE_SERIAL=127.0.0.1:40121 npm run start     # หรือใส่ใน .env
+```
+
+ข้อควรรู้: **พอร์ตเปลี่ยนทุกครั้งที่ปิด/เปิด wireless debugging หรือรีบูต** → ต่อใหม่แล้วแก้ `PHONE_SERIAL`
+ถ้าเครื่องต่ออยู่ตัวเดียว ปลั๊กอินจะเลือกให้เองโดยไม่ต้องตั้ง `PHONE_SERIAL`
+
 ## สถานะที่ทดสอบกับเครื่องจริง (2026-12-02)
 
-ทดสอบกับ Samsung SM-S918B ผ่าน wireless debugging (Mac รัน gateway):
+**vivo 1906 (Android 11, gateway รันบนเครื่องเดียวกัน, adb ผ่าน 127.0.0.1)** — 15/15 ผ่าน
 
-| ผ่านจริง | รายละเอียด |
+| ผ่านจริง | หลักฐาน |
 | --- | --- |
-| `phone_ui` | อ่าน keyguard/AOD เป็น node จริง (systemui, 10 node) |
-| `phone_screen` | ได้ PNG จริง 18 KB ใน `data/screens/` |
-| `phone_ls` | `/sdcard/Download` 9 ไฟล์, `/sdcard/Pictures` 48 ไฟล์ |
-| `phone_pull` | 97,091 ไบต์ ตรงกับ `stat` บนเครื่อง |
-| `phone_push` | 97,091 ไบต์ กลับไปตรง, `ls` เห็นไฟล์, rescan สำเร็จ |
-| ทางปฏิเสธ | URL นอก allowlist, path นอก `/sdcard`, ไฟล์นอกโปรเจกต์, ปุ่มไม่รู้จัก, ข้อความไม่เจอ, `wait` หมดเวลา — ตอบตามจริงทุกข้อ |
-| `phone_key home` | ทำงานบนเครื่องจริง |
+| `phone_ui` / `phone_screen` | อ่านหน้า Settings/Wi-Fi debugging ได้ 25 node, เก็บ PNG 112 KB |
+| `phone_open` (package) | เปิด Settings และแอปโทรออก (`com.android.dialer`) ได้จริง |
+| `phone_tap` ตามชื่อ | แตะ `"กดเลขหมาย"` เปิดแป้นพิมพ์ได้ |
+| `phone_type` + ตรวจผล | พิมพ์ `12345` → จอแสดง `"1234 5"` → `phone_wait` เจอใน 2.2 วิ |
+| `phone_key` | `delete` ลบครบ, `back`/`home` กลับ launcher |
+| `phone_ls`/`phone_pull`/`phone_push` | 73,562 ไบต์ ตรงกันทั้งขาไป-กลับ + rescan |
+| ทางปฏิเสธ | ไทยไม่มี ADBKeyboard, URL นอก allowlist — ตอบตามจริง |
+| `npm run smoke:phone` บน vivo | 23 checks passed |
 
-ยังไม่ได้ทดสอบเพราะ **หน้าจอล็อกแบบมี PIN** (และห้ามให้ agent ใส่รหัส): แตะตามชื่อในแอปจริง,
-พิมพ์ ASCII ลงช่องจริง, `phone_open` + `phone_wait` บนหน้าแอปจริง, พิมพ์ไทย (เครื่องนี้ยังไม่มี ADBKeyboard)
-— ต้องให้คนปลดล็อกก่อนแล้วเรียก tool ซ้ำ
+**Samsung SM-S918B (Mac รัน gateway, wireless debugging)** — 20/20 ผ่านเฉพาะทางที่ทำได้ตอนจอล็อก
+
+`phone_ui`, `phone_screen`, `phone_ls`, `phone_pull`/`phone_push` (97,091 ไบต์ตรง), `phone_key`,
+`phone_open` (Settings) และทางปฏิเสธทุกข้อ — **แตะ/พิมพ์ไม่ได้ทดสอบ** เพราะหน้าจอล็อกด้วย PIN
+(ห้าม agent ใส่รหัส) และเครื่องยังไม่มี ADBKeyboard
 
 ## แก้ปัญหาที่เจอบ่อย
 
