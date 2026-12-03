@@ -1,6 +1,7 @@
 import type { AgentProfile, AgentRegistry } from "./agents.js";
 import type { Config } from "./config.js";
 import type { ExtensionManager } from "./extensions/index.js";
+import { KnowledgeVault } from "./knowledge.js";
 import type { Logger } from "./log.js";
 import type { ModelCatalog, ResolvedModel } from "./models.js";
 import { chatCompletion } from "./models.js";
@@ -61,10 +62,12 @@ export type RunResult = {
 
 export class AgentHarness {
   private readonly deps: AgentDeps;
+  private readonly vault: KnowledgeVault;
   private hooks: DelegationHooks = {};
 
   constructor(deps: AgentDeps) {
     this.deps = deps;
+    this.vault = new KnowledgeVault(deps.config.knowledgeDir);
   }
 
   /** Set by the gateway so delegated turns reach the board as they happen. */
@@ -187,6 +190,18 @@ export class AgentHarness {
       }
       const sections = extensions.promptSections(selection);
       if (sections.length > 0) lines.push("", ...sections);
+    }
+
+    const notes = this.vault.indexSync(agent?.id ?? null);
+    if (notes.length > 0) {
+      lines.push(
+        "",
+        "Knowledge base (call the knowledge tool before answering anything about the business; never invent facts, prices or offers the notes do not contain):",
+        ...notes.map((note) => `- ${note}`),
+        agent && agent.id !== "main"
+          ? '- "shared/..." notes are read-only for you; keep what you learn in "me/..." so the next turn remembers it.'
+          : '- "me/..." notes are yours alone; "shared/..." notes are what the whole office reads.',
+      );
     }
 
     // Capabilities can grow mid-turn (a skill install), so they are appended last.

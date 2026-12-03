@@ -732,6 +732,23 @@ npm run smoke:phone             # 14 ข้อ กับ adb ปลอม (ไ�
 พิมพ์ไทยต้องติดตั้ง ADBKeyboard, และโมเดลยัง **ดูภาพไม่ได้** จึงตรวจผลด้วยข้อความเท่านั้น
 รายละเอียด + สูตรงาน "เจนรูป → โพสต์ Facebook": [docs/phone-control.md](docs/phone-control.md)
 
+## ความรู้ของทีม: shared + me (tool `knowledge`)
+
+agent ทุกตัวอ่านคลังกลางชุดเดียวกัน และมีสมุดส่วนตัวแยกกัน — หลายตัวทำงานในรันไทม์เดียวได้โดยไม่ปนข้อมูล
+
+```
+data/knowledge/
+  shared/            ← b-mem, ข้อมูลสินค้า, CTA: อ่านได้ทุก agent
+  agents/<agentId>/  ← สมุดส่วนตัว (agent เห็นเป็น "me/...")
+```
+
+- system prompt ใส่แค่สารบัญ (ชื่อไฟล์ + บรรทัดแรก) ของ note ที่ agent มีสิทธิ์ เนื้อหาเต็มอ่านเมื่อใช้ tool
+- tool `knowledge`: `list` / `read` / `write` / `append`; path ขึ้นต้นด้วย `shared/` หรือ `me/`
+- เขียน `shared/` ได้เฉพาะ agent `main` — ตัวอื่นอ่านอย่างเดียว; อ่านสมุดของ agent อื่นไม่ได้
+- ที่เก็บเปลี่ยนได้ด้วย `KNOWLEDGE_DIR` (ค่าเริ่มต้น `data/knowledge`, ถูก gitignore)
+
+รายละเอียดและตัวอย่าง: [docs/USAGE.md §14](docs/USAGE.md)
+
 ## Board + gateway protocol
 
 board เปิด WebSocket ไปที่ `ws://<host>/ws?token=<GATEWAY_TOKEN>` (หรือ header

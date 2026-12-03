@@ -502,5 +502,27 @@ VIDEO_DURATION=5
 | `data/images`, `data/videos` | ผลงานที่สร้าง |
 | `board/assets/{scenes,characters,props}` | ภาพที่อัปโหลด |
 | `extensions/plugins/<ชื่อ>` | ปลั๊กอินเครื่อง (`plugin.json` + `index.mjs`) |
+| `data/knowledge/shared/` | คลังความรู้กลาง (b-mem, ข้อมูลสินค้า, CTA) ที่ agent ทุกตัวอ่านได้ |
+| `data/knowledge/agents/<id>/` | สมุดส่วนตัวของ agent แต่ละตัว |
 
 `data/`, `.env` และไฟล์มีเดียที่สร้างใหม่ถูก gitignore — สำรองโฟลเดอร์ `data/` ไว้ก็พอ
+
+## 14. คลังความรู้ของทีม: shared + me (tool `knowledge`)
+
+agent ทุกตัวอ่านคลังกลางชุดเดียวกัน แต่ละตัวมีสมุดส่วนตัวของตัวเอง — ข้อมูลธุรกิจจึงไม่ต้องยัดลง system prompt
+
+```
+data/knowledge/
+  shared/            ← b-mem, ข้อมูลสินค้า, CTA กลาง (ทุก agent อ่านได้)
+  agents/<agentId>/  ← สมุดส่วนตัว (agent เห็นเป็น path "me/...")
+```
+
+- เปลี่ยนที่เก็บได้ด้วย `KNOWLEDGE_DIR` (ค่าเริ่มต้น `data/knowledge` ซึ่งถูก gitignore อยู่แล้ว)
+- system prompt ใส่แค่ **สารบัญ** (ชื่อไฟล์ + บรรทัดแรก) ของเฉพาะ note ที่ agent นั้นมีสิทธิ์ — เนื้อหาเต็มอ่านตอนใช้ tool ไม่กิน context
+- tool `knowledge` มี 4 action: `list` · `read` · `write` · `append` และ path ต้องขึ้นต้นด้วย `shared/` หรือ `me/`
+- agent ที่ไม่ใช่ `main` **เขียน `shared/` ไม่ได้** (อ่านอย่างเดียว) เขียนได้แค่ `me/` — ข้อมูลกลางจึงไม่ถูกแก้พลาด
+- agent หนึ่งอ่านสมุดของอีก agent ไม่ได้ (แยกโฟลเดอร์ตาม `agentId`)
+
+ตัวอย่างที่ใส่ไว้ให้แล้ว: `shared/b-mem.md` (ข้อมูลธุรกิจ), `shared/oxyhtech-nova.md` (สินค้า OXYHTECH), `shared/cta-bsc.md` (CTA ปิดท้ายทุกโพส), พร้อมสกิล `bsc-knowledge` ที่บังคับให้อ่าน note ก่อนตอบและปิดโพสด้วย CTA
+
+คัดลอกโฟลเดอร์ `data/knowledge/` ไปเครื่องอื่นเองได้ เพราะไม่ได้อยู่ใน git

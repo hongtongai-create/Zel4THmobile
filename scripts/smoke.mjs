@@ -292,7 +292,7 @@ async function main() {
     const { socket, inbox } = client;
     const ready = await inbox.next((frame) => frame.type === "ready", "ready frame");
     assert.equal(ready.defaultModel, "custom:smoke-model");
-    assert.deepEqual(ready.tools, ["facebook_post", "agent_delegate"]);
+    assert.deepEqual(ready.tools, ["knowledge", "facebook_post", "agent_delegate"]);
     check("ready frame carries models and tools");
 
     // 6. Model selection

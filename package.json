@@ -20,7 +20,8 @@
     "smoke": "node scripts/smoke.mjs",
     "smoke:ext": "node scripts/smoke-extensions.mjs",
     "smoke:store": "node scripts/smoke-capability-store.mjs",
-    "smoke:phone": "node scripts/smoke-phone-ui.mjs"
+    "smoke:phone": "node scripts/smoke-phone-ui.mjs",
+    "smoke:knowledge": "node scripts/smoke-knowledge.mjs"
   },
   "dependencies": {
     "ws": "^8.18.0"

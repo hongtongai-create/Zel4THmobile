@@ -1,9 +1,11 @@
 import type { Config } from "../config.js";
+import { KnowledgeVault } from "../knowledge.js";
 import type { Logger } from "../log.js";
 import type { ToolDefinition } from "../models.js";
 import { createDelegateTool } from "./delegate.js";
 import { createFacebookTool } from "./facebook.js";
 import { createImageTool } from "./image.js";
+import { createKnowledgeTool } from "./knowledge.js";
 import { createVideoTool } from "./video.js";
 
 export type ToolContext = {
@@ -134,6 +136,7 @@ export class ToolRegistry {
 
 export function createToolRegistry(config: Config): ToolRegistry {
   const registry = new ToolRegistry();
+  registry.register(createKnowledgeTool(new KnowledgeVault(config.knowledgeDir)));
   if (config.facebook) registry.register(createFacebookTool(config.facebook));
   if (config.images) registry.register(createImageTool(config.images));
   if (config.videos) registry.register(createVideoTool(config.videos));

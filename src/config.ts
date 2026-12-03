@@ -77,6 +77,8 @@ export type Config = {
   telegram: TelegramConfig | null;
   line: LineConfig | null;
   dataDir: string;
+  /** Shared business notes plus every agent's private notes (`KNOWLEDGE_DIR`). */
+  knowledgeDir: string;
   boardDir: string;
   /** Where skills, plugins and mcp.json live (`EXTENSIONS_DIR`). */
   extensionsDir: string;
@@ -311,6 +313,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     telegram: buildTelegram(env),
     line: buildLine(env),
     dataDir: path.resolve(str(env, "DATA_DIR") ?? "data"),
+    knowledgeDir: path.resolve(
+      str(env, "KNOWLEDGE_DIR") ?? path.join(str(env, "DATA_DIR") ?? "data", "knowledge"),
+    ),
     boardDir: path.resolve(str(env, "BOARD_DIR") ?? "board"),
     extensionsDir: path.resolve(str(env, "EXTENSIONS_DIR") ?? "extensions"),
     clawhubUrl: clawhubUrl(str(env, "CLAWHUB_URL")),
