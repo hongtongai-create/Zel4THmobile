@@ -4,7 +4,7 @@ data/
 
 # local config and secrets — never commit these
 .env
-.env.*
+.env*
 !.env.example
 *.env
 *.env.save
@@ -30,3 +30,6 @@ extensions/plugins/.removed/
 
 # art uploaded from the studio stays on this machine
 board/assets/props/
+
+# scratch media dropped in for a download build stays on this machine
+CLAWGATE-input/
