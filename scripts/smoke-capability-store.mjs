@@ -16,9 +16,10 @@ import { createGateway } from "../dist/gateway/server.js";
 
 /**
  * End-to-end proof of the Capability Store over the real authenticated gateway:
- * registry discover → import (approval) → install → test → assign → toggle →
+ * merged discover → import (approval) → install → test → assign → toggle →
  * uninstall, plus a pasted SKILL.md and a second agent whose grants stay put.
- * Everything runs against a temporary data dir and a local registry file.
+ * Everything runs against a temporary data dir, a local registry file, a local
+ * skills center and a local MCP registry: no network is involved.
  */
 
 const temp = await mkdtemp(path.join(tmpdir(), "zel4th-store-"));
@@ -53,6 +54,59 @@ const registry = {
 const registryFile = path.join(temp, "index.json");
 await writeFile(registryFile, JSON.stringify(registry, null, 2));
 
+// A skills center and an MCP registry, in the shapes the real ones return, kept
+// on disk so the discover list never depends on the network.
+const demoSkill = "---\nname: demo-skill\ndescription: สกิลตัวอย่างจาก skills center\n---\n\n# Demo\n\nSay hello once.\n";
+const skillsCenter = path.join(temp, "skills-center");
+await mkdir(path.join(skillsCenter, "demo-skill"), { recursive: true });
+await writeFile(path.join(skillsCenter, "demo-skill", "SKILL.md"), demoSkill);
+const demoListing = path.join(skillsCenter, "demo-skill", "listing.json");
+await writeFile(
+  demoListing,
+  JSON.stringify([
+    {
+      name: "SKILL.md",
+      type: "file",
+      size: Buffer.byteLength(demoSkill),
+      download_url: path.join(skillsCenter, "demo-skill", "SKILL.md"),
+    },
+  ]),
+);
+const skillsContents = path.join(skillsCenter, "contents.json");
+await writeFile(skillsContents, JSON.stringify([{ name: "demo-skill", type: "dir", url: demoListing }]));
+
+const mcpCenter = path.join(temp, "mcp-center.json");
+await writeFile(
+  mcpCenter,
+  JSON.stringify({
+    servers: [
+      {
+        server: {
+          name: "smoke-echo",
+          description: "Echo server used by the smoke test",
+          version: "1.2.3",
+          packages: [
+            {
+              registryType: "pypi",
+              identifier: "smoke-echo",
+              transport: { type: "stdio" },
+              environmentVariables: [{ name: "ECHO_KEY", isRequired: true }],
+            },
+          ],
+        },
+      },
+      {
+        server: {
+          name: "remote-only",
+          description: "Streamable HTTP only",
+          packages: [{ registryType: "npm", identifier: "remote-only", transport: { type: "streamable-http" } }],
+        },
+      },
+    ],
+    metadata: {},
+  }),
+);
+
 const config = loadConfig({
   ...process.env,
   GATEWAY_TOKEN: "store-smoke-token",
@@ -62,6 +116,9 @@ const config = loadConfig({
   EXTENSIONS_DIR: path.join(temp, "extensions"),
   BOARD_DIR: path.join(temp, "board"),
   CLAWHUB_URL: registryFile,
+  SKILLS_CENTER_URL: skillsContents,
+  MCP_CENTER_URL: mcpCenter,
+  EXTENSION_INDEX_URLS: "",
 });
 await mkdir(config.boardDir, { recursive: true });
 
@@ -143,9 +200,37 @@ try {
   send({ type: "extensions.catalog", query: "" });
   const catalog = await waitFor((frame) => frame.type === "extensions.catalog");
   assert.equal(catalog.error, null, catalog.error);
-  assert.deepEqual(catalog.entries.map((entry) => entry.name).sort(), ["clock", "note-taker"]);
+  assert.deepEqual(catalog.entries.map((entry) => entry.name).sort(), [
+    "clock",
+    "demo-skill",
+    "note-taker",
+    "smoke-echo",
+  ]);
+  assert.deepEqual(catalog.entries.map((entry) => entry.id).sort(), [
+    "clawhub:clock",
+    "clawhub:note-taker",
+    "mcp:smoke-echo",
+    "skills:demo-skill",
+  ]);
   assert.ok(catalog.entries.every((entry) => entry.installed === false));
-  console.log("PASS discover lists real registry entries with installed flags");
+  assert.ok(catalog.entries.every((entry) => entry.sourceLabel.length > 0));
+  assert.equal(
+    catalog.entries.find((entry) => entry.id === "mcp:smoke-echo").note,
+    "ต้องใส่ ECHO_KEY ใน extensions/mcp.json",
+  );
+  assert.equal(
+    catalog.entries.some((entry) => entry.name === "remote-only"),
+    false,
+    "HTTP-only MCP servers cannot be spawned and must not be listed",
+  );
+  console.log("PASS discover merges registry, skills center and MCP registry into one list");
+
+  send({ type: "extensions.catalog", query: "demo" });
+  const filtered = await waitFor(
+    (frame) => frame.type === "extensions.catalog" && frame.query === "demo",
+  );
+  assert.deepEqual(filtered.entries.map((entry) => entry.id), ["skills:demo-skill"]);
+  console.log("PASS search filters the merged list");
 
   send({ type: "extensions.preview", source: "https://github.com/example/skill" });
   const unsupported = await waitFor(
@@ -227,6 +312,25 @@ try {
   assert.equal(await card("skill:note-taker"), null);
   assert.equal((await agents.get("main")).skills.includes("note-taker"), false);
   console.log("PASS uninstall is approval-gated and disappears from real state");
+
+  // The board's discover cards send the item name, so a name the merged list
+  // showed must install from that list — not only from CLAWHUB_URL.
+  send({ type: "extensions.install", source: "demo-skill" });
+  await waitFor((frame) => frame.type === "extensions.install.queued" && frame.requestId);
+  await approveLatest();
+  assert.match(
+    await readFile(path.join(config.extensionsDir, "skills", "demo-skill", "SKILL.md"), "utf8"),
+    /Demo/,
+  );
+  console.log("PASS a skills-center item installs its SKILL.md through the approval path");
+
+  send({ type: "extensions.install", source: "mcp:smoke-echo" });
+  await waitFor((frame) => frame.type === "extensions.install.queued" && frame.requestId);
+  await approveLatest();
+  const mcpFile = JSON.parse(await readFile(path.join(config.extensionsDir, "mcp.json"), "utf8"));
+  assert.equal(mcpFile.mcpServers["smoke-echo"].command, "uvx");
+  assert.deepEqual(mcpFile.mcpServers["smoke-echo"].args, ["smoke-echo"]);
+  console.log("PASS an MCP-registry item writes its spawn command into extensions/mcp.json");
 } finally {
   socket.terminate();
   await gateway.stop();
