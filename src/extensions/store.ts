@@ -4,6 +4,8 @@ import type { AgentRegistry } from "../agents.js";
 import type { ApprovalQueue, ApprovalRequest } from "./approvals.js";
 import { CATALOG_ID_PATTERN, CapabilityCatalog, type CatalogItem, type CatalogTarget } from "./catalog.js";
 import { parseClawHubSkillLink, resolveClawHubSkill } from "./clawhub.js";
+import { descriptionFromMarkdown, looksLikeMarkdown, nameFromMarkdown } from "./markdown.js";
+import { cachedSkillLink, resolveSkillLink, skillLinkCandidates } from "./skill-link.js";
 import type { ExtensionManager } from "./index.js";
 import type { ExtensionKind, InstalledEntry } from "./types.js";
 
@@ -105,43 +107,7 @@ function parseId(id: string): { kind: ExtensionKind | "unknown"; name: string } 
   return { kind, name: id.slice(colon + 1) };
 }
 
-function slug(value: string): string {
-  return value
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-}
-
-/** Frontmatter name first, then the first heading, so a pasted SKILL.md names itself. */
-export function nameFromMarkdown(markdown: string): string | null {
-  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(markdown);
-  if (frontmatter) {
-    const line = /^name:\s*(.+)$/m.exec(frontmatter[1] ?? "");
-    const candidate = slug((line?.[1] ?? "").trim().replace(/^["']|["']$/g, ""));
-    if (candidate && NAME_PATTERN.test(candidate)) return candidate;
-  }
-  const heading = /^#\s+(.+)$/m.exec(markdown);
-  const fromHeading = heading ? slug(heading[1] ?? "") : "";
-  return fromHeading && NAME_PATTERN.test(fromHeading) ? fromHeading : null;
-}
-
-function descriptionFromMarkdown(markdown: string): string {
-  const frontmatter = /^---\n([\s\S]*?)\n---/.exec(markdown);
-  if (frontmatter) {
-    const line = /^description:\s*(.+)$/m.exec(frontmatter[1] ?? "");
-    if (line?.[1]) return line[1].trim().replace(/^["']|["']$/g, "").slice(0, 400);
-  }
-  const heading = /^#\s+(.+)$/m.exec(markdown);
-  return heading?.[1]?.trim().slice(0, 400) ?? "";
-}
-
-function looksLikeMarkdown(text: string): boolean {
-  if (/^---\n/.test(text)) return true;
-  if (text.includes("\n") && /^#\s+/m.test(text)) return true;
-  return text.length > 40 && text.includes("\n");
-}
+export { nameFromMarkdown };
 
 export type CapabilityStoreDeps = {
   manager: ExtensionManager;
@@ -468,20 +434,44 @@ export class CapabilityStore {
       }
     }
 
-    if (/^(https?|git):\/\//i.test(source)) {
-      const github = /github\.com/i.test(source);
-      return {
-        ...empty,
-        detail: github
-          ? "ยังไม่รองรับ GitHub URL โดยตรง — ใส่ลิงก์หน้า ClawHub หรือวางเนื้อหา SKILL.md แทน (ระบบจะไม่รันสคริปต์ติดตั้งจากภายนอก)"
-          : "รองรับเฉพาะลิงก์หน้า ClawHub (https://clawhub.ai/<owner>/skills/<name>) หรือชื่อใน registry",
-      };
-    }
-
     if (/\.(zip|gz|tgz)$/i.test(source) || /\.(zip|gz|tgz)\?/i.test(source)) {
       return {
         ...empty,
-        detail: "ยังไม่รองรับไฟล์ ZIP/TAR — ระบบไม่แตกแพ็กเกจที่มาพร้อมสคริปต์ติดตั้ง ใช้ลิงก์หรือ SKILL.md แทน",
+        detail: "ยังไม่รองรับไฟล์ ZIP/TAR — ระบบไม่แตกแพ็กเกจที่มาพร้อมสคริปต์ติดตั้ง ใช้ลิงก์ SKILL.md แทน",
+      };
+    }
+
+    // A GitHub/.md link is read as SKILL.md text, so nothing but markdown is
+    // installed and the operator approves exactly the content that was shown.
+    if (skillLinkCandidates(source)) {
+      try {
+        const link = await resolveSkillLink(source);
+        const installed = (await this.deps.manager.installed()).some(
+          (item) => item.name === link.name && item.kind === "skill",
+        );
+        return {
+          ok: true,
+          installable: !installed,
+          source: "markdown",
+          kind: "skill",
+          name: link.name,
+          version: null,
+          description: link.description,
+          detail: installed
+            ? "สกิลนี้ติดตั้งอยู่แล้ว — ถอนก่อนจึงจะติดตั้งซ้ำได้"
+            : `ตรวจแล้ว: อ่าน SKILL.md จากลิงก์ได้ (${Buffer.byteLength(link.markdown, "utf8")} ไบต์) — สคริปต์ในรีโปจะไม่ถูกติดตั้งหรือรัน`,
+          alreadyInstalled: installed,
+        };
+      } catch (error) {
+        return { ...empty, detail: `ยังติดตั้งไม่ได้: ${(error as Error).message}` };
+      }
+    }
+
+    if (/^(https?|git):\/\//i.test(source)) {
+      return {
+        ...empty,
+        detail:
+          "ลิงก์นี้ยังไม่รองรับ — ใช้ลิงก์ GitHub ที่มี SKILL.md (repo, โฟลเดอร์ หรือไฟล์), ลิงก์ไฟล์ .md, ลิงก์ ClawHub หรือวางเนื้อหา SKILL.md",
       };
     }
 
@@ -560,12 +550,20 @@ export class CapabilityStore {
     // the approval installs exactly what the operator saw — no re-lookup by name.
     const found = await this.catalogItem(source);
     const target = found?.target ?? null;
+    let payload = target?.markdown;
+    if (!payload && preview.source === "markdown") {
+      // Pasted text installs as is; a link installs the SKILL.md fetched at
+      // preview time, so the approved bytes are the ones the operator saw.
+      payload = looksLikeMarkdown(source)
+        ? source
+        : (cachedSkillLink(source)?.markdown ?? (await resolveSkillLink(source)).markdown);
+    }
     const request = approvals.request({
       action: "install",
       name: preview.name,
       kind: preview.kind,
       url: target?.url ?? (preview.source === "clawhub" ? source : undefined),
-      payload: target?.markdown ?? (preview.source === "markdown" ? source : undefined),
+      payload,
       mcp: target?.mcp,
       sessionId: "board:operator",
     });
