@@ -10,19 +10,20 @@
 | `src/extensions/index.ts` (`ExtensionManager`) | โหลด/รีโหลด skill, plugin, MCP และเป็นแหล่งความจริงว่าอะไรทำงานอยู่ |
 | `src/extensions/hub.ts` (`HubClient`) | ค้นหา/ติดตั้งจาก registry, ถอน, เขียน `SKILL.md` ที่วางเข้ามา |
 | `src/extensions/clawhub.ts` | ตรวจลิงก์ ClawHub, ตรวจเจ้าของ/เวอร์ชัน/checksum/ผลสแกน |
-| `src/extensions/catalog.ts` (`CapabilityCatalog`) | รวม skills center + MCP registry + registry ต่าง ๆ เป็นลิสเดียวสำหรับแท็บค้นหา |
 | `src/extensions/approvals.ts` + `approval-service.ts` | ทุกการติดตั้ง/ถอนต้องผ่านการอนุมัติเหมือนเดิม |
 | `src/agents.ts` (`AgentRegistry`) | มอบสิทธิ์ราย agent (`skills` / `plugins` / `mcp`) |
 | `src/gateway/server.ts` | WebSocket ที่ลงชื่อด้วย token เดิม + broadcast ให้ทุกจอเห็นตรงกัน |
 | `board/` (drawer, sheet, agent avatar) | UI เดิม ไม่มี runtime ใหม่ |
 
-ไฟล์ที่เพิ่ม: `src/extensions/catalog.ts` (แหล่งรวมรายการ), `src/extensions/store.ts` (อ่าน/เขียนผ่านของเดิม), `scripts/smoke-capability-store.mjs` (หลักฐาน)
+ไฟล์ที่เพิ่ม: `src/extensions/store.ts` (อ่าน/เขียนผ่านของเดิม), `src/extensions/catalog.ts` (แหล่งรวม),
+`src/extensions/skill-link.ts` + `markdown.ts` (ลิงก์ → `SKILL.md`), `scripts/smoke-capability-store.mjs` (หลักฐาน)
 
 ## ขั้นตอนใช้งาน
 
 1. เปิดเมนู ☰ → **🧩 ร้านความสามารถ**
 2. แท็บ **ค้นหา** — มีรายการให้เลือกจากทุกแหล่งที่ตั้งไว้ (ไม่ต้องหาลิงก์มาเอง) พิมพ์คำค้นเพื่อกรอง แล้วกด **ติดตั้ง** ที่รายการนั้น
-3. ถ้ามีลิงก์อยู่แล้ว ใช้แท็บ **นำเข้า** วางลิงก์ ClawHub / ชื่อใน registry / เนื้อหา `SKILL.md`
+3. ถ้ามีลิงก์อยู่แล้ว ใช้แท็บ **นำเข้า** วางลิงก์ **GitHub** (repo, โฟลเดอร์ หรือไฟล์ `SKILL.md`), ลิงก์ไฟล์ `.md` ใดก็ได้,
+   ลิงก์ ClawHub, ชื่อใน registry หรือเนื้อหา `SKILL.md` — ระบบดึงเฉพาะไฟล์ markdown ไม่รันสคริปต์ของรีโป
 4. กด **ตรวจสอบ** — ระบบบอกประเภท ชื่อ เวอร์ชัน คำอธิบาย และเหตุผลถ้ายังติดตั้งไม่ได้
 5. กด **ติดตั้ง** — ยังไม่มีอะไรถูกเขียนลงเครื่อง คำขอจะไปอยู่ในหน้าต่าง **รออนุมัติ**
 6. กด **อนุมัติ** → ระบบติดตั้ง + รีโหลดทันที (ไม่ต้องรีสตาร์ท gateway)
@@ -54,12 +55,20 @@
 | ชื่อใน registry (`clock`, `web-research`) | รองรับ — อ่านจาก `CLAWHUB_URL` |
 | รายการในแท็บค้นหา (`skills:pdf`, `mcp:filesystem`, `clawhub:clock`) | รองรับ — มาจากแหล่งรวมด้านบน ติดตั้งผ่านคิวอนุมัติเดิม |
 | เนื้อหา `SKILL.md` ที่วางเข้ามา | รองรับ — เขียนไฟล์ในเครื่อง ไม่ต่อเน็ต |
-| GitHub URL | **ยังไม่รองรับ** — หน้าจอแจ้งเหตุผล (ระบบไม่รันสคริปต์ติดตั้งจากภายนอก) |
-| ไฟล์ ZIP / TAR | **ยังไม่รองรับ** — แจ้งเหตุผล ไม่แตกแพ็กเกจพร้อมสคริปต์ |
+| `https://github.com/<o>/<r>` (repo ที่มี `SKILL.md` ที่ราก) | รองรับ — ลอง `HEAD`, `main`, `master` แล้วอ่าน `SKILL.md` |
+| `https://github.com/<o>/<r>/tree/<ref>/<path>` (โฟลเดอร์สกิล) | รองรับ — อ่าน `<path>/SKILL.md` |
+| `https://github.com/<o>/<r>/blob/<ref>/.../SKILL.md` | รองรับ — แปลงเป็น `raw.githubusercontent.com` แล้วอ่าน |
+| ลิงก์ไฟล์ `.md` จากเว็บอื่น | รองรับ — อ่านเป็นเนื้อหา `SKILL.md` |
+| ลิงก์ที่ชี้เข้าวง LAN / `169.254.x.x` / `0.0.0.0` | ปฏิเสธ — กันการดึงข้อมูลภายในผ่านลิงก์ (loopback ใช้ได้) |
+| ไฟล์ ZIP / TAR, repo ที่ไม่มี `SKILL.md` | **ยังไม่รองรับ** — หน้าจอแจ้งเหตุผล ไม่แตกแพ็กเกจหรือเดาไฟล์เอง |
 | MCP configuration | ติดตั้งผ่าน registry (`kind: "mcp"`) ได้; หน้า Settings สำหรับกรอก secret ยังไม่มี |
 
 ข้อกำหนด: ชื่อต้องเป็น `a-z0-9._-` ไม่เกิน 64 ตัว, `SKILL.md` ไม่เกิน 512 KB, หนึ่งแพ็กเกจไม่เกิน 40 ไฟล์
 และจะไม่เขียนทับโฟลเดอร์ที่ติดตั้งอยู่แล้ว (ต้องถอนก่อน)
+
+ลิงก์ทุกแบบอ่านเป็น **ข้อความ markdown เท่านั้น** (`src/extensions/skill-link.ts`): ไฟล์อื่นในรีโปไม่ถูกติดตั้ง
+และไม่มีสคริปต์ติดตั้งของรีโปถูกเรียก เนื้อหาที่ดาวน์โหลดจะถูกแคช 5 นาที
+เพื่อให้ตอนกดอนุมัติได้ติดตั้งไบต์ชุดเดียวกับที่ตรวจไว้ตอนกด **ตรวจสอบ**
 
 ## สถานะ (อ่านจากระบบจริงเท่านั้น)
 
@@ -111,14 +120,14 @@
 
 ## หลักฐานการทดสอบ
 
-`npm run smoke:store` — รัน gateway จริงบน `127.0.0.1` แบบ authenticated WebSocket กับ registry ท้องถิ่น,
-skills center ท้องถิ่น และ MCP registry ท้องถิ่น (ไม่ต่อเน็ต):
+`npm run smoke:store` — รัน gateway จริงบน `127.0.0.1` แบบ authenticated WebSocket กับ registry ท้องถิ่น:
 
 ```
 PASS fresh gateway reports an empty capability list
 PASS discover merges registry, skills center and MCP registry into one list
 PASS search filters the merged list
-PASS unsupported source is refused with a reason, not a fake success
+PASS GitHub repo, folder and file links map to the SKILL.md they name
+PASS a link with no SKILL.md is refused with a reason, not a fake success
 PASS import queues an approval and touches no file before it
 PASS approval installs the skill and the card reflects real disk state
 PASS test verifies the skill reaches a real agent prompt and marks READY
@@ -129,6 +138,8 @@ PASS pasted SKILL.md installs through the same approval path
 PASS uninstall is approval-gated and disappears from real state
 PASS a skills-center item installs its SKILL.md through the approval path
 PASS an MCP-registry item writes its spawn command into extensions/mcp.json
+PASS a pasted link installs the SKILL.md it points at, through approval
+PASS the agent installs a link it was given, after operator approval
 ```
 
 รันควบกับของเดิม: `npm run typecheck`, `npm run build`, `npm run smoke`, `npm run smoke:ext`,
@@ -143,8 +154,9 @@ PASS an MCP-registry item writes its spawn command into extensions/mcp.json
 ## ข้อจำกัดที่รู้อยู่
 
 - ยังไม่ได้ทดสอบบนมือถือ/Termux จริงในรอบนี้ (ทำได้เฉพาะบนเครื่องที่รัน gateway)
-- ไม่รองรับ ZIP/GitHub และไม่มีฟอร์มกรอก secret (ตามตารางด้านบน — แจ้งเหตุผลในหน้าจอ)
+- ไม่รองรับ ZIP/TAR และไม่มีฟอร์มกรอก secret (ตามตารางด้านบน — แจ้งเหตุผลในหน้าจอ)
+- ลิงก์ GitHub ที่ซ่อน `SKILL.md` ไว้ลึก (เช่น `skills/<ชื่อ>/SKILL.md` ใน repo ที่รากไม่มี `SKILL.md`)
+  ต้องใช้ลิงก์แบบ `tree`/`blob` ระบุโฟลเดอร์หรือไฟล์นั้นตรง ๆ
 - การทดสอบสกิลยืนยันว่าเนื้อหาถูกใส่ใน prompt ของ agent จริง แต่การที่โมเดลจะเลือกใช้หรือไม่ยังขึ้นกับโมเดล
   (สกิลคือคำแนะนำ ไม่ใช่เครื่องมือ)
 - สถานะ `READY` ของสกิลคือ "โหลดและเข้าถึง prompt ได้" ไม่ได้ยืนยันคุณภาพคำตอบ
-- MCP จาก registry ที่เป็น remote HTTP (streamable-http) ยังไม่ถูกแสดงในลิส เพราะ client ในเครื่องเป็นแบบ stdio
