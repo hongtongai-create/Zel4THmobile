@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AgentRegistry } from "../agents.js";
 import type { ApprovalQueue, ApprovalRequest } from "./approvals.js";
+import { CATALOG_ID_PATTERN, CapabilityCatalog, type CatalogItem, type CatalogTarget } from "./catalog.js";
 import { parseClawHubSkillLink, resolveClawHubSkill } from "./clawhub.js";
 import type { ExtensionManager } from "./index.js";
 import type { ExtensionKind, InstalledEntry } from "./types.js";
@@ -49,10 +50,17 @@ export type CapabilityCard = {
 };
 
 export type CatalogEntry = {
+  /** `source:name`; the board sends this back to install the exact item. */
+  id: string;
   name: string;
   kind: ExtensionKind;
   version: string | null;
   description: string;
+  /** Which source the item came from (clawhub index, skills center, MCP registry). */
+  source: string;
+  sourceLabel: string;
+  /** Extra install hint, for example required environment variables. */
+  note: string | null;
   installed: boolean;
 };
 
@@ -139,6 +147,8 @@ export type CapabilityStoreDeps = {
   manager: ExtensionManager;
   agents: AgentRegistry;
   approvals: ApprovalQueue | null;
+  /** Merged skill/plugin/MCP sources the discover tab lists from. */
+  catalog: CapabilityCatalog;
   /** Live tool names from the registry, for the READY check. */
   tools: () => string[];
   dataDir: string;
@@ -188,6 +198,11 @@ export class CapabilityStore {
 
   endInstall(name: string): void {
     this.installing.delete(name);
+  }
+
+  private async isInstalled(name: string, kind: ExtensionKind): Promise<boolean> {
+    const installed = await this.deps.manager.installed();
+    return installed.some((entry) => entry.name === name && entry.kind === kind);
   }
 
   /** The name an agent profile stores when this capability is granted. */
@@ -340,33 +355,71 @@ export class CapabilityStore {
     return cards.sort((a, b) => a.status.localeCompare(b.status) || a.name.localeCompare(b.name));
   }
 
-  /** Registry entries, plus each one's real installed state. */
+  /**
+   * Every installable skill, plugin and MCP server from every configured source,
+   * merged into one list, each with its real installed state. A source that
+   * cannot be read is named in `error` while the other sources still show.
+   */
   async catalog(query: string): Promise<{ entries: CatalogEntry[]; error: string | null }> {
-    const hub = this.deps.manager.hub;
-    if (!hub.configured) {
-      return {
-        entries: [],
-        error: "ยังไม่ได้ตั้งค่า registry (CLAWHUB_URL) — ใช้ช่องนำเข้าด้วยลิงก์หรือ SKILL.md แทน",
-      };
-    }
     try {
-      const installed = await this.deps.manager.installed();
-      const entries = await hub.search(query);
+      const [installed, listing] = await Promise.all([
+        this.deps.manager.installed(),
+        this.deps.catalog.list(query),
+      ]);
+      const failed = listing.sources.filter((source) => source.error);
+      const error =
+        listing.items.length === 0 && failed.length > 0
+          ? `โหลดแหล่งข้อมูลไม่ได้: ${failed.map((source) => `${source.label} (${source.error})`).join("; ")}`
+          : null;
       return {
-        entries: entries.map((entry) => ({
-          name: entry.name,
-          kind: entry.kind,
-          version: entry.version ?? null,
-          description: entry.description ?? "",
-          installed: installed.some(
-            (item) => item.name === entry.name && item.kind === entry.kind,
-          ),
+        entries: listing.items.map((item) => ({
+          id: item.id,
+          name: item.name,
+          kind: item.kind,
+          version: item.version,
+          description: item.description,
+          source: item.source,
+          sourceLabel: item.sourceLabel,
+          note: item.note,
+          installed: installed.some((entry) => entry.name === item.name && entry.kind === item.kind),
         })),
-        error: null,
+        error,
       };
     } catch (error) {
       return { entries: [], error: (error as Error).message };
     }
+  }
+
+  /**
+   * The catalog item behind a board id (`skills:pdf`), or behind a plain name the
+   * discover list showed: the board sends the name, and it resolves to the same
+   * material the operator saw on screen.
+   */
+  private async catalogItem(source: string): Promise<{ item: CatalogItem; target: CatalogTarget } | null> {
+    if (CATALOG_ID_PATTERN.test(source)) return this.deps.catalog.resolve(source);
+    if (!NAME_PATTERN.test(source)) return null;
+    const listing = await this.deps.catalog.list("");
+    const match = listing.items.find((item) => item.name === source);
+    return match ? this.deps.catalog.resolve(match.id) : null;
+  }
+
+  /** One preview shape for anything the discover list offered. */
+  private async previewOfCatalog(found: { item: CatalogItem; target: CatalogTarget }): Promise<ImportPreview> {
+    const { item, target } = found;
+    const installed = await this.isInstalled(target.name, target.kind);
+    return {
+      ok: true,
+      installable: !installed,
+      source: target.markdown ? "markdown" : "registry",
+      kind: target.kind,
+      name: target.name,
+      version: item.version,
+      description: item.description,
+      detail: installed
+        ? "ติดตั้งอยู่แล้ว — ถอนก่อนจึงจะติดตั้งซ้ำได้"
+        : `ตรวจแล้ว: พร้อมติดตั้งจาก ${item.sourceLabel}${item.note ? ` (${item.note})` : ""}`,
+      alreadyInstalled: installed,
+    };
   }
 
   /** Detects what a pasted link or document is, before anything is changed. */
@@ -432,6 +485,11 @@ export class CapabilityStore {
       };
     }
 
+    if (CATALOG_ID_PATTERN.test(source)) {
+      const fromCatalog = await this.catalogItem(source).catch(() => null);
+      if (fromCatalog) return this.previewOfCatalog(fromCatalog);
+    }
+
     if (looksLikeMarkdown(source)) {
       const name = nameFromMarkdown(source);
       const installed = name
@@ -474,6 +532,9 @@ export class CapabilityStore {
           alreadyInstalled: installed,
         };
       } catch (error) {
+        // The name may come from the skills center or the MCP registry instead.
+        const fromCatalog = await this.catalogItem(source).catch(() => null);
+        if (fromCatalog) return this.previewOfCatalog(fromCatalog);
         return { ...empty, source: "registry", name: source, detail: (error as Error).message };
       }
     }
@@ -487,18 +548,25 @@ export class CapabilityStore {
 
   /** Queues an install for operator approval; nothing touches the disk before that. */
   async install(rawSource: string): Promise<{ preview: ImportPreview; request: ApprovalRequest }> {
-    const preview = await this.preview(rawSource);
+    const source = rawSource.trim();
+    const preview = await this.preview(source);
     if (!preview.ok || !preview.installable || !preview.name) {
       throw new Error(preview.detail || "รูปแบบนี้ยังติดตั้งไม่ได้");
     }
     const approvals = this.deps.approvals;
     if (!approvals) throw new Error("ระบบอนุมัติไม่พร้อมใช้งาน");
+
+    // An item picked from the discover list carries its own install material, so
+    // the approval installs exactly what the operator saw — no re-lookup by name.
+    const found = await this.catalogItem(source);
+    const target = found?.target ?? null;
     const request = approvals.request({
       action: "install",
       name: preview.name,
       kind: preview.kind,
-      url: preview.source === "clawhub" ? rawSource.trim() : undefined,
-      payload: preview.source === "markdown" ? rawSource : undefined,
+      url: target?.url ?? (preview.source === "clawhub" ? source : undefined),
+      payload: target?.markdown ?? (preview.source === "markdown" ? source : undefined),
+      mcp: target?.mcp,
       sessionId: "board:operator",
     });
     return { preview, request };
