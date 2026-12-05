@@ -12,6 +12,7 @@ import type { LineChannel } from "../channels/line.js";
 import type { Config } from "../config.js";
 import type { ApprovalQueue } from "../extensions/approvals.js";
 import { ApprovalService } from "../extensions/approval-service.js";
+import { CapabilityCatalog } from "../extensions/catalog.js";
 import { CapabilityStore } from "../extensions/store.js";
 import {
   listTargets,
@@ -132,6 +133,7 @@ export function createGateway(options: GatewayOptions) {
         approvals: approvals ?? null,
         tools: () => harness.tools.names(),
         dataDir: config.dataDir,
+        catalog: new CapabilityCatalog(config.catalogSources, harness.extensions),
       })
     : null;
 
