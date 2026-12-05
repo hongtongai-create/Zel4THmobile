@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,6 +13,8 @@ import { SessionStore } from "../dist/store.js";
 import { createToolRegistry } from "../dist/tools/index.js";
 import { ExtensionManager } from "../dist/extensions/index.js";
 import { ApprovalQueue } from "../dist/extensions/approvals.js";
+import { skillLinkCandidates } from "../dist/extensions/skill-link.js";
+import { createExtensionsTool } from "../dist/tools/extensions.js";
 import { createGateway } from "../dist/gateway/server.js";
 
 /**
@@ -106,6 +109,29 @@ await writeFile(
     metadata: {},
   }),
 );
+
+// A tiny local server stands in for GitHub: the link resolver only reads
+// markdown over http(s), so this proves the pasted-link path without the network.
+const linkedSkill =
+  "---\nname: linked-skill\ndescription: สกิลที่ดึงมาจากลิงก์\n---\n\n# Linked\n\nAnswer with one short line.\n";
+const agentLinkedSkill =
+  "---\nname: agent-linked-skill\ndescription: สกิลที่ agent ติดตั้งเองจากลิงก์\n---\n\n# Agent linked\n\nKeep replies short.\n";
+const linkServer = createServer((request, response) => {
+  if (request.url === "/skill/SKILL.md") {
+    response.writeHead(200, { "content-type": "text/markdown; charset=utf-8" });
+    response.end(linkedSkill);
+    return;
+  }
+  if (request.url === "/agent/SKILL.md") {
+    response.writeHead(200, { "content-type": "text/markdown; charset=utf-8" });
+    response.end(agentLinkedSkill);
+    return;
+  }
+  response.writeHead(404, { "content-type": "text/plain" });
+  response.end("not found");
+});
+await new Promise((resolve) => linkServer.listen(0, "127.0.0.1", resolve));
+const linkBase = `http://127.0.0.1:${linkServer.address().port}`;
 
 const config = loadConfig({
   ...process.env,
@@ -232,13 +258,30 @@ try {
   assert.deepEqual(filtered.entries.map((entry) => entry.id), ["skills:demo-skill"]);
   console.log("PASS search filters the merged list");
 
-  send({ type: "extensions.preview", source: "https://github.com/example/skill" });
+  assert.deepEqual(skillLinkCandidates("https://github.com/acme/skills"), [
+    "https://raw.githubusercontent.com/acme/skills/HEAD/SKILL.md",
+    "https://raw.githubusercontent.com/acme/skills/main/SKILL.md",
+    "https://raw.githubusercontent.com/acme/skills/master/SKILL.md",
+  ]);
+  assert.deepEqual(skillLinkCandidates("https://github.com/acme/skills/tree/main/pdf"), [
+    "https://raw.githubusercontent.com/acme/skills/main/pdf/SKILL.md",
+  ]);
+  assert.deepEqual(skillLinkCandidates("https://github.com/acme/skills/blob/main/pdf/SKILL.md"), [
+    "https://raw.githubusercontent.com/acme/skills/main/pdf/SKILL.md",
+  ]);
+  assert.deepEqual(skillLinkCandidates("https://raw.githubusercontent.com/acme/skills/main/pdf/SKILL.md"), [
+    "https://raw.githubusercontent.com/acme/skills/main/pdf/SKILL.md",
+  ]);
+  assert.equal(skillLinkCandidates("https://example.com/about"), null);
+  console.log("PASS GitHub repo, folder and file links map to the SKILL.md they name");
+
+  send({ type: "extensions.preview", source: "https://example.com/about" });
   const unsupported = await waitFor(
-    (frame) => frame.type === "extensions.preview" && /GitHub/.test(frame.preview?.detail ?? ""),
+    (frame) => frame.type === "extensions.preview" && /ยังไม่รองรับ/.test(frame.preview?.detail ?? ""),
   );
   assert.equal(unsupported.preview.installable, false);
-  assert.match(unsupported.preview.detail, /GitHub/);
-  console.log("PASS unsupported source is refused with a reason, not a fake success");
+  console.log("PASS a link with no SKILL.md is refused with a reason, not a fake success");
+
 
   send({ type: "extensions.preview", source: "note-taker" });
   const preview = await waitFor(
@@ -331,9 +374,47 @@ try {
   assert.equal(mcpFile.mcpServers["smoke-echo"].command, "uvx");
   assert.deepEqual(mcpFile.mcpServers["smoke-echo"].args, ["smoke-echo"]);
   console.log("PASS an MCP-registry item writes its spawn command into extensions/mcp.json");
+
+  send({ type: "extensions.preview", source: `${linkBase}/skill/SKILL.md` });
+  const linkPreview = await waitFor(
+    (frame) => frame.type === "extensions.preview" && frame.preview?.name === "linked-skill",
+  );
+  assert.equal(linkPreview.preview.installable, true);
+  assert.equal(linkPreview.preview.kind, "skill");
+  assert.equal(linkPreview.preview.description, "สกิลที่ดึงมาจากลิงก์");
+
+  send({ type: "extensions.install", source: `${linkBase}/skill/SKILL.md` });
+  await waitFor((frame) => frame.type === "extensions.install.queued" && frame.requestId);
+  const linkWaiting = await card("waiting:linked-skill");
+  assert.equal(linkWaiting.status, "WAITING APPROVAL");
+  assert.equal(
+    (await manager.installed()).some((entry) => entry.name === "linked-skill"),
+    false,
+    "a link must not write files before approval",
+  );
+  await approveLatest();
+  assert.equal(
+    await readFile(path.join(config.extensionsDir, "skills", "linked-skill", "SKILL.md"), "utf8"),
+    linkedSkill,
+  );
+  console.log("PASS a pasted link installs the SKILL.md it points at, through approval");
+
+  const extensionsTool = createExtensionsTool(manager, { approvals });
+  const queuedFromLink = await extensionsTool.handler(
+    { action: "install", name: `${linkBase}/agent/SKILL.md` },
+    { sessionId: "smoke", log, agentId: "main" },
+  );
+  assert.match(queuedFromLink, /Approval required: install "agent-linked-skill"/);
+  await approveLatest();
+  assert.equal(
+    await readFile(path.join(config.extensionsDir, "skills", "agent-linked-skill", "SKILL.md"), "utf8"),
+    agentLinkedSkill,
+  );
+  console.log("PASS the agent installs a link it was given, after operator approval");
 } finally {
   socket.terminate();
   await gateway.stop();
   await manager.close();
+  await new Promise((resolve) => linkServer.close(resolve));
   await rm(temp, { recursive: true, force: true });
 }
