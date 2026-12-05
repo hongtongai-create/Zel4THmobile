@@ -264,6 +264,8 @@ export class ExtensionManager {
     url?: string;
     /** Pasted SKILL.md body; installs a skill without any network access. */
     payload?: string;
+    /** Spawn command for an MCP server picked from the MCP registry. */
+    mcp?: { command: string; args?: string[]; env?: Record<string, string> };
   }): Promise<string> {
     if (input.action === "reload") {
       const summary = await this.reload();
@@ -271,9 +273,17 @@ export class ExtensionManager {
     }
     if (input.action === "install") {
       if (!input.name) throw new Error("install needs a name");
-      const installed = input.payload
-        ? await this.hub.installSkillMarkdown(input.name, input.payload)
-        : await this.hub.installByName(input.name, input.url);
+      const installed = input.mcp
+        ? await this.hub.install({
+            name: input.name,
+            kind: "mcp",
+            command: input.mcp.command,
+            args: input.mcp.args,
+            env: input.mcp.env,
+          })
+        : input.payload
+          ? await this.hub.installSkillMarkdown(input.name, input.payload)
+          : await this.hub.installByName(input.name, input.url);
       const summary = await this.reload();
       return `ติดตั้ง ${installed.kind} "${installed.name}" แล้ว\n${this.formatSummary(summary)}`;
     }

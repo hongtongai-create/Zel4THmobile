@@ -12,6 +12,8 @@ export type ApprovalRequest = {
   kind?: string;
   /** Pasted SKILL.md body; installed without touching the network. */
   payload?: string;
+  /** Spawn command for an item picked from the MCP registry. */
+  mcp?: { command: string; args?: string[]; env?: Record<string, string> };
   sessionId: string;
   agentId: string | null;
   createdAt: string;
@@ -25,6 +27,7 @@ export type ApprovalInput = {
   url?: string;
   kind?: string;
   payload?: string;
+  mcp?: { command: string; args?: string[]; env?: Record<string, string> };
   sessionId: string;
   agentId?: string | null;
 };
@@ -57,6 +60,7 @@ export class ApprovalQueue {
       url: input.url,
       kind: input.kind,
       payload: input.payload,
+      mcp: input.mcp,
       sessionId: input.sessionId,
       agentId: input.agentId ?? null,
       createdAt: now.toISOString(),

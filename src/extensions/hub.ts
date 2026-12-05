@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseClawHubSkillLink, resolveClawHubSkill } from "./clawhub.js";
+import { resolveSkillLink, skillLinkCandidates } from "./skill-link.js";
 import type { Logger } from "../log.js";
 import type { ExtensionKind, HubEntry, HubIndex, InstalledEntry, McpServerConfig } from "./types.js";
 
@@ -140,6 +141,21 @@ export class HubClient {
   }
 
   async installByName(name: string, override?: string): Promise<InstalledEntry> {
+    // A GitHub or .md link is read as SKILL.md text first; only markdown is
+    // installed, so a repository's own install scripts never run.
+    const skillLink = skillLinkCandidates(name)
+      ? name.trim()
+      : override && skillLinkCandidates(override)
+        ? override.trim()
+        : null;
+    if (skillLink) {
+      const resolved = await resolveSkillLink(skillLink);
+      const asked = skillLinkCandidates(name) ? "" : name.trim();
+      if (asked && asked !== resolved.name) {
+        throw new Error(`ชื่อ "${asked}" ไม่ตรงกับชื่อใน SKILL.md ("${resolved.name}")`);
+      }
+      return this.installSkillMarkdown(resolved.name, resolved.markdown);
+    }
     const link = parseClawHubSkillLink(name) ? name : override && parseClawHubSkillLink(override) ? override : null;
     if (link) {
       const target = parseClawHubSkillLink(link)!;

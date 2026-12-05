@@ -1,5 +1,6 @@
 import type { ApprovalQueue } from "../extensions/approvals.js";
 import type { ExtensionManager } from "../extensions/index.js";
+import { resolveSkillLink, skillLinkCandidates } from "../extensions/skill-link.js";
 import type { Tool } from "./index.js";
 
 const ACTIONS = ["list", "search", "install", "remove", "reload", "diagnostics"] as const;
@@ -27,14 +28,18 @@ export function createExtensionsTool(manager: ExtensionManager, options: Extensi
   return {
     name: "extensions",
     description:
-      "Inspect and manage this agent's extensions. action=list shows installed skills, plugins and MCP servers; action=search finds installable ones (query optional); action=diagnostics explains why a discovered plugin/skill is loaded, skipped or failed; action=install adds one by name (optionally from another registry url); action=remove deletes one; action=reload re-reads them from disk. install/remove/reload need the operator's approval and do not run immediately.",
+      "Inspect and manage this agent's extensions. action=list shows installed skills, plugins and MCP servers; action=search finds installable ones (query optional); action=diagnostics explains why a discovered plugin/skill is loaded, skipped or failed; action=install adds one by name, or installs a skill from a link the operator pasted (GitHub repo/folder/file with SKILL.md, a raw .md file URL, or a ClawHub skill page); action=remove deletes one; action=reload re-reads them from disk. install/remove/reload need the operator's approval and do not run immediately.",
     parameters: {
       type: "object",
       properties: {
         action: { type: "string", enum: [...ACTIONS] },
-        name: { type: "string", description: "Extension name for install/remove, or canonical ClawHub skill URL for install." },
+        name: {
+          type: "string",
+          description:
+            "Extension name for install/remove, or a skill link for install (ClawHub skill page, GitHub repo/folder/file containing SKILL.md, or a .md file URL).",
+        },
         query: { type: "string", description: "Search text for action=search." },
-        url: { type: "string", description: "Optional registry index URL or path, or canonical ClawHub skill URL for install." },
+        url: { type: "string", description: "Optional registry index URL or path, or a skill link (GitHub/.md/ClawHub) for install." },
       },
       required: ["action"],
     },
@@ -52,14 +57,32 @@ export function createExtensionsTool(manager: ExtensionManager, options: Extensi
           if (!options.approvals) {
             return "This change needs operator approval, but no approval queue is available. Nothing was changed.";
           }
+          // A pasted link is read now, so the approval names the real skill and
+          // installs exactly the SKILL.md the operator is looking at.
+          let queuedName = name;
+          let payload: string | undefined;
+          if (action === "install") {
+            const link = skillLinkCandidates(name) ? name : url && skillLinkCandidates(url) ? url : null;
+            if (link) {
+              try {
+                const resolved = await resolveSkillLink(link);
+                queuedName = resolved.name;
+                payload = resolved.markdown;
+              } catch (error) {
+                return `Cannot install from that link: ${(error as Error).message}\nNothing was installed.`;
+              }
+            }
+          }
           const request = options.approvals.request({
             action: action as "install" | "remove" | "reload",
-            name,
+            name: queuedName,
             url,
+            kind: payload ? "skill" : undefined,
+            payload,
             sessionId: ctx?.sessionId ?? "unknown",
             agentId: ctx?.agentId ?? null,
           });
-          const label = name ? `${action} "${name}"` : action;
+          const label = queuedName ? `${action} "${queuedName}"` : action;
           const shortId = request.id.slice(0, 8);
           return [
             `Approval required: ${label} was not executed.`,
