@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import type { CatalogSource } from "./extensions/catalog.js";
 import type { PriceTable } from "./usage.js";
 import { parsePrices } from "./usage.js";
 
@@ -84,6 +85,8 @@ export type Config = {
   extensionsDir: string;
   /** clawhub registry index: an https URL, file: URL or local path. Null disables installing. */
   clawhubUrl: string | null;
+  /** Every catalog the Capability Store lists installable items from. */
+  catalogSources: CatalogSource[];
   /** Whether an agent may install/remove/reload extensions, and how. */
   agentExtensionWrites: ExtensionWriteMode;
   /** Allow an extension tool to shadow an existing tool name (off by default). */
@@ -118,6 +121,8 @@ export function loadDotEnv(file = ".env"): void {
 
 const DEFAULT_CLAWHUB_URL =
   "https://raw.githubusercontent.com/hongtongai-create/Zel4THmobile/main/clawhub/index.json";
+const DEFAULT_SKILLS_CENTER = "https://api.github.com/repos/anthropics/skills/contents/skills";
+const DEFAULT_MCP_CENTER = "https://registry.modelcontextprotocol.io/v0/servers?limit=100";
 
 const DEFAULT_MODELS: Record<string, string[]> = {
   openai: ["gpt-4.1-mini", "gpt-4o-mini", "gpt-4o"],
@@ -148,11 +153,66 @@ function int(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** `off` / `none` / `disabled` turn a store source off. */
+function disabledValue(value: string): boolean {
+  return ["off", "none", "disabled", "-"].includes(value.toLowerCase());
+}
+
 /** `CLAWHUB_URL=off` disables the registry; anything else is used as the index location. */
 function clawhubUrl(value: string | null): string | null {
   if (!value) return DEFAULT_CLAWHUB_URL;
-  if (["off", "none", "disabled", "-"].includes(value.toLowerCase())) return null;
+  if (disabledValue(value)) return null;
   return value;
+}
+
+function githubRepoLabel(url: string): string | null {
+  const match = /^https?:\/\/api\.github\.com\/repos\/([^/]+)\/([^/]+)/.exec(url);
+  return match ? `${match[1]}/${match[2]}` : null;
+}
+
+function urlLabel(url: string, fallback: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.host.replace(/^www\./, "");
+    const tail = parsed.pathname.split("/").filter(Boolean).pop();
+    return tail && tail.length > 2 && !["contents", "servers"].includes(tail) ? `${host}/${tail}` : host;
+  } catch {
+    return path.basename(url) || fallback;
+  }
+}
+
+/**
+ * The Capability Store lists every source here in one place. A source that
+ * cannot be read is reported on the board but never hides the others.
+ * `SKILLS_CENTER_URL` / `MCP_CENTER_URL` / `EXTENSION_INDEX_URLS` override or
+ * extend the defaults; `off` disables one.
+ */
+function buildCatalogSources(env: NodeJS.ProcessEnv, primary: string | null): CatalogSource[] {
+  const sources: CatalogSource[] = [];
+  if (primary) sources.push({ id: "clawhub", kind: "clawhub", label: "clawhub", url: primary });
+
+  const extra = (str(env, "EXTENSION_INDEX_URLS") ?? "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter((part) => part && !disabledValue(part));
+  extra.forEach((url, index) => {
+    sources.push({ id: `index-${index + 1}`, kind: "clawhub", label: urlLabel(url, `registry ${index + 1}`), url });
+  });
+
+  const skillsRaw = str(env, "SKILLS_CENTER_URL");
+  if (!skillsRaw || !disabledValue(skillsRaw)) {
+    const url = skillsRaw ?? DEFAULT_SKILLS_CENTER;
+    sources.push({ id: "skills", kind: "skills", label: githubRepoLabel(url) ?? urlLabel(url, "skills center"), url });
+  }
+
+  const mcpRaw = str(env, "MCP_CENTER_URL");
+  if (!mcpRaw || !disabledValue(mcpRaw)) {
+    const url = mcpRaw ?? DEFAULT_MCP_CENTER;
+    const label = /^https?:\/\/registry\.modelcontextprotocol\.io/.test(url) ? "MCP registry" : urlLabel(url, "MCP registry");
+    sources.push({ id: "mcp", kind: "mcp", label, url });
+  }
+
+  return sources;
 }
 
 function buildProviders(env: NodeJS.ProcessEnv): ProviderConfig[] {
@@ -300,6 +360,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const providers = buildProviders(env);
   const defaultModel = str(env, "DEFAULT_MODEL");
+  const registry = clawhubUrl(str(env, "CLAWHUB_URL"));
 
   return {
     gatewayToken,
@@ -318,7 +379,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ),
     boardDir: path.resolve(str(env, "BOARD_DIR") ?? "board"),
     extensionsDir: path.resolve(str(env, "EXTENSIONS_DIR") ?? "extensions"),
-    clawhubUrl: clawhubUrl(str(env, "CLAWHUB_URL")),
+    clawhubUrl: registry,
+    catalogSources: buildCatalogSources(env, registry),
     agentExtensionWrites: extensionWrites(env),
     allowToolOverride: flag(env, "EXTENSIONS_ALLOW_TOOL_OVERRIDE"),
     maxIterations: Math.max(1, int(env, "MAX_ITERATIONS", 8)),
