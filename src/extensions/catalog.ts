@@ -17,7 +17,7 @@ export const CATALOG_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*:[a-z0-9][a-z0-9._-]{0,6
 const CACHE_TTL_MS = 5 * 60_000;
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_SKILL_FILE_BYTES = 512 * 1024;
-const MCP_PAGES = 3;
+const MCP_PAGES = 10;
 
 export type CatalogSourceKind = "clawhub" | "skills" | "mcp";
 
@@ -388,8 +388,8 @@ export class CapabilityCatalog {
   }
 
   /**
-   * The registry lists hundreds of servers; the first page is mostly remote-only
-   * servers that cannot be spawned, so a few pages are read to fill the list.
+   * The registry lists hundreds of servers and only a few per page can actually
+   * be spawned (stdio npm/pypi), so several pages are read to fill the list.
    */
   private async readMcpServers(source: CatalogSource): Promise<McpRegistryServer[]> {
     const servers: McpRegistryServer[] = [];

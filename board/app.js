@@ -990,7 +990,7 @@ function renderCatalog(entries, error) {
   els.capabilityDiscoverHint.textContent = error
     ? error
     : entries.length
-      ? `${entries.length} รายการจาก registry`
+      ? `${entries.length} รายการจากทุกแหล่ง`
       : "ไม่พบรายการที่ตรงกับคำค้น";
   for (const entry of entries) {
     const card = el("div", "cap-card");

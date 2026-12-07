@@ -333,10 +333,15 @@ export class CapabilityStore {
         this.deps.catalog.list(query),
       ]);
       const failed = listing.sources.filter((source) => source.error);
+      const unreadable = failed.map((source) => `${source.label} (${source.error})`).join("; ");
+      // A source that fails is always named, so a short list is explained
+      // instead of looking like the whole store only has a few items.
       const error =
-        listing.items.length === 0 && failed.length > 0
-          ? `โหลดแหล่งข้อมูลไม่ได้: ${failed.map((source) => `${source.label} (${source.error})`).join("; ")}`
-          : null;
+        failed.length === 0
+          ? null
+          : listing.items.length === 0
+            ? `โหลดแหล่งข้อมูลไม่ได้: ${unreadable}`
+            : `อ่านแหล่งนี้ไม่ได้: ${unreadable} — แสดง ${listing.items.length} รายการจากแหล่งที่เหลือ`;
       return {
         entries: listing.items.map((item) => ({
           id: item.id,
